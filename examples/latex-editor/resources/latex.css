@@ -23,7 +23,7 @@
     background-insets: 0, 0 0 1 0;
 }
 
-.toolbar .button, .toolbar .toggle-button, .title-bar .button, .title-bar .menu-button,
+.toolbar .button, .toolbar .toggle-button, .title-bar .button, .title-bar .toggle-button, .title-bar .menu-button,
 .files-pane .button {
     --base: transparent;
     --hover-base: var(--row-hover);

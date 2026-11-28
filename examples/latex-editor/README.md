@@ -73,10 +73,16 @@ And three modules with no view, the app's logic:
 | `source/synctex.d` | Asks SyncTeX where a line is in the PDF, and which line made a place in it. |
 | `source/documents.d` | A file open in the editor: its buffer, view, tab, highlighting and problems. |
 | `source/recent.d` | The projects opened lately, kept in `~/.config/overbrief/recent`. |
+| `source/commands.d` | What the app can be asked to do, as Mayfair `Action`s: each command's name, shortcut and icon, once. The title bar's buttons and menu, the Recompile button and the keyboard all use them, and grey out together when one can't be done. |
 
 `source/app.d` is `main`. It makes the window, loads `main.xml` with a `Workspace`, gives it the
 title bar, and opens the project. `resources/strings.xml` has the app's text, which the views
 use as `%id` and the code as `tr!"id"`, and `resources/latex.css` its look, over the Oriel theme.
+
+The title bar's buttons and menu are written as `action="$commands.save"` in `header.xml`. Each
+takes its name, icon and shortcut from the command, and `Workspace.updateCommands` says which can
+be done now. There's no shortcut handling of the app's own: each command's shortcut works because
+`Workspace.initialise` adds the commands to the window.
 
 The parts talk through delegates, which `Workspace.initialise` connects once `main.xml` is built.
 For example, `FilesPane.onOpen` opens a file in a tab, `PreviewPane.onCompile` compiles, and

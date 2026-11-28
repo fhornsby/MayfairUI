@@ -20,9 +20,8 @@ import synctex : PdfPlace;
 final class PreviewPane : Column
 {
 public:
-    /// Recompile pressed, or Auto turned on or off, or the engine chosen.
-    void delegate() onCompile;
-    void delegate(bool on) onAutoChanged;    /// ditto
+    /// Auto turned on or off, or the engine chosen.
+    void delegate(bool on) onAutoChanged;
     void delegate(Engine) onEngineChanged;  /// ditto
 
     /// A problem chosen in the logs, to go to.
@@ -54,17 +53,21 @@ public:
         });
     }
 
+    /// The Recompile button is `compile`: it's named for it, greys out with it, and does it.
+    void useCompile(Action compile)
+    {
+        compileButton.setAction(compile);
+    }
+
     /// Says a compile's started.
     void compiling()
     {
         statusLabel.setText(tr!"compiling");
-        compileButton.setDisable(true);
     }
 
     /// Shows how a compile went: its PDF, if it made one, and its problems.
     void show(CompileResult r)
     {
-        compileButton.setDisable(false);
         problemList.setItems(r.problems.dup);
         int errors, warnings;
         foreach (ref p; r.problems)
@@ -106,7 +109,6 @@ public:
         problemList.setItems(null);
         statusLabel.setText("");
         logsButton.setText(tr!"logs");
-        compileButton.setDisable(false);
         showPage();
         if (logsShown)
             toggleLogs();
@@ -167,7 +169,6 @@ private:
     }
 
     // The toolbar's buttons
-    void compile() { if (onCompile) onCompile(); }
     void autoChanged() { if (onAutoChanged) onAutoChanged(autoButton.selected); }
     void zoomIn() { pdf.zoomIn(); }
     void zoomOut() { pdf.zoomOut(); }

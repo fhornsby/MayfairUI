@@ -2,6 +2,7 @@ module mayfair.widgets.widget;
 
 import core.atomic : atomicExchange, atomicLoad, cas;
 import mayfair.log;
+import mayfair.actions : Action;
 import mayfair.accessibility;
 import mayfair.properties;
 import mayfair.renderers.thorvg;
@@ -121,6 +122,31 @@ public:
         if (cellNode)
             retireNode(cellNode);
     }
+
+    /*
+        Actions whose shortcuts work while the keyboard's focus is in this widget, or in anything
+        in it: on a window's root, anywhere in the window. The nearest to the focus are tried
+        first. See mayfair.actions.
+    */
+    final This addAction(this This)(Action action)
+    {
+        _actions ~= action;
+        return cast(This) this;
+    }
+
+    /// ditto
+    final void removeAction(Action action)
+    {
+        foreach (i, a; _actions)
+            if (a is action)
+            {
+                _actions = _actions[0 .. i] ~ _actions[i + 1 .. $];
+                return;
+            }
+    }
+
+    /// ditto
+    final inout(Action)[] actions() inout nothrow @nogc { return _actions; }
 
     /// The widgets below this one, in order.
     final inout(Widget)[] children() inout nothrow @nogc { return _children; }
@@ -1481,6 +1507,7 @@ private:
     MouseHandler[MouseEventType.max + 1] mouseHandlers;
     DragHandler[DragEventType.max + 1] dragHandlers;
     KeyHandler[KeyEventType.max + 1] keyHandlers;
+    Action[] _actions;  // see addAction
     InputMethodHandler inputMethodHandler;
     ScrollHandler scrollHandler;
     Tvg_Paint[] extraPaints; // from addPaint(), drawn after `shape` and before the children

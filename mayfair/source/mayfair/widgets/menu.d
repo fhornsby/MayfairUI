@@ -319,15 +319,15 @@ private:
 class MenuItem : ButtonBase
 {
 public:
-    this(string text, void delegate() action = null)
+    this(string text = null, void delegate() handler = null)
     {
         super(text);
         styleClass.add("menu-item");
         setAccessibleRole(AccessibleRole.menuItem);
         setMaxWidth(float.infinity); // the menu's width, so all of it is somewhere to click
         label.setGrow(1);            // pushing the accelerator to the right
-        if (action)
-            setOnAction(action);
+        if (handler)
+            setOnAction(handler);
     }
 
     /// The shortcut shown at its right, such as "Ctrl+S".
@@ -340,6 +340,21 @@ public:
             _menu.rootMenu.hide();
         super.fire();
     }
+
+protected:
+    /// A menu item shows its action's text and shortcut, not its icon, as GNOME's menus do.
+    override void showAction()
+    {
+        auto a = action;
+        if (!a)
+            return;
+        setDisable(a.disable);
+        setAccessibleText(a.text);
+        setText(a.text);
+        setAccelerator(a.accelerator);
+    }
+
+public:
 
 protected:
     /// The text grows to push the accelerator to the right, from its own width rather than nothing,
@@ -422,9 +437,9 @@ private:
 class CheckMenuItem : MenuItem
 {
 public:
-    this(string text, void delegate() action = null)
+    this(string text = null, void delegate() handler = null)
     {
-        super(text, action);
+        super(text, handler);
         styleClass.add("check-menu-item");
         _tick = new Icon("object-select-symbolic");
         _tick.styleClass.add("tick");
@@ -438,9 +453,20 @@ public:
 
     override void fire()
     {
-        setSelected(!_selected);
+        if (!action)
+            setSelected(!_selected); // with an action, the action turns on or off, and this follows it
         super.fire();
     }
+
+protected:
+    override void showAction()
+    {
+        super.showAction();
+        if (auto a = action)
+            setSelected(a.selected);
+    }
+
+public:
 
 protected:
     override void describeAccessible(ref AccessibleNode node)
@@ -820,7 +846,7 @@ private:
     F1 to F12, or one of Delete, Insert, Home, End, PageUp, PageDown, Escape, Enter, Space, Tab,
     Backspace, Up, Down, Left and Right. The modifiers have to be just those held down.
 */
-package bool isAccelerator(string accelerator, ref const KeyEvent event)
+package(mayfair) bool isAccelerator(string accelerator, ref const KeyEvent event)
 {
     import std.conv : to;
     import std.string : indexOf, toLower;

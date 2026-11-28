@@ -2,11 +2,13 @@ module mayfair.widgets.buttonbase;
 
 import core.time : Duration;
 import mayfair.accessibility;
+import mayfair.actions : Action;
 import mayfair.animation;
 import mayfair.layout;
 import mayfair.properties;
 import mayfair.text;
 import mayfair.theme;
+import mayfair.widgets.icon : Icon;
 import mayfair.widgets.input;
 import mayfair.widgets.label;
 import mayfair.widgets.layouts : Pos, placeChildren, horizontal, vertical;
@@ -98,6 +100,15 @@ public:
     mixin(declareStyleableProperty!(Pos, "alignment", "alignment", "Pos.centreLeft",
                                     q{ placeChildren(node, horizontal(_alignment), vertical(_alignment)); }));
 
+    /*
+        What it does, as an Action shared with the menu items, buttons and shortcut that do the same
+        (see mayfair.actions). It follows the action: a button shows its icon, or its text if it has
+        none, with "Save (Ctrl+S)" as its tooltip; a menu item, its text and shortcut. It's disabled
+        while the action is, and pressing it does the action. A toggle button or check menu item
+        shows whether a toggle action's on.
+    */
+    mixin(declareProperty!(Action, "action", "null", q{ followAction(); }));
+
     /// What to do when it fires. JavaFX's setOnAction.
     final void setOnAction(void delegate() handler) nothrow @nogc
     {
@@ -115,6 +126,8 @@ public:
     /// action, and a toggle toggles first.
     void fire()
     {
+        if (_action)
+            _action.fire();
         if (_onAction)
             _onAction();
     }
@@ -233,10 +246,59 @@ protected:
         pseudoClassStateChanged(pseudo!"armed", false);
     }
 
+protected:
+    /// Shows what the action says: its text, icon, tooltip and whether it's disabled. A subclass
+    /// shows more -- a menu item its shortcut, a toggle whether it's on -- and calls this too.
+    void showAction()
+    {
+        auto a = _action;
+        if (!a)
+            return;
+        setDisable(a.disable);
+        setAccessibleText(a.text);
+        if (a.iconName.length)
+        {
+            if (a.iconName != actionIcon)
+            {
+                actionIcon = a.iconName;
+                setGraphic(new Icon(a.iconName));
+            }
+            setText(null);
+        }
+        else
+            setText(a.text);
+        setTooltip(a.description);
+    }
+
 private:
     Label _label;
     Widget _indicator, _shownGraphic;
     void delegate() _onAction;
+    Action followed;    // the action it's listening to
+    string actionIcon;  // the icon it made for it
+
+    // Listens to the action set, and shows it, having stopped listening to the one before
+    void followAction()
+    {
+        if (followed)
+        {
+            followed.textProperty.removeListener(&showAction);
+            followed.iconNameProperty.removeListener(&showAction);
+            followed.acceleratorProperty.removeListener(&showAction);
+            followed.disableProperty.removeListener(&showAction);
+            followed.selectedProperty.removeListener(&showAction);
+        }
+        followed = _action;
+        if (_action)
+        {
+            _action.textProperty.addListener(&showAction);
+            _action.iconNameProperty.addListener(&showAction);
+            _action.acceleratorProperty.addListener(&showAction);
+            _action.disableProperty.addListener(&showAction);
+            _action.selectedProperty.addListener(&showAction);
+            showAction();
+        }
+    }
     Timeline _flash;
 
     void placeGraphic()

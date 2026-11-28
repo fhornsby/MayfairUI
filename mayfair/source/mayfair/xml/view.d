@@ -66,6 +66,10 @@ import mayfair.xml.parser;
       marked @xml. `fx:id`'s, without the prefix.
     - `onAction="save"` -- any setOn... -- hands it the controller's method, which can take what
       the handler's given or nothing. FXML's `#save`, without the #.
+    - `$name` is the controller's field `name`, as FXML's is from its namespace: `action="$save"`
+      gives a menu item or button the controller's Action called save (see mayfair.actions), and
+      `$commands.save` a field of one of its fields. It's read as the view's built, so it has to
+      be made before then: as the field's initialiser, or in the controller's constructor.
     - Children go in with add(), or into the class's @DefaultProperty if it has one (ScrollPane's
       content, Tab's). Text inside an element sets its default property: `<Label>Hi</Label>`.
     - An element whose name starts with a lower-case letter sets a property of the one it's in,
@@ -381,7 +385,9 @@ void assign(string loc, string name, string text, T, C)(T object, C controller)
         enum index = settable!(overloads)(text);
         static assert(index >= 0, loc ~ ": " ~ T.stringof ~ "." ~ setter ~ " doesn't take one value");
         alias P = Parameters!(overloads[index])[0];
-        static if (isCallable!P)
+        static if (isReference(text))
+            __traits(getMember, object, setter)(.reference!(P, loc, name, text[1 .. $])(controller));
+        else static if (isCallable!P)
             __traits(getMember, object, setter)(.handler!(P, loc, name, text)(controller));
         else
             __traits(getMember, object, setter)(.value!(P, text, loc ~ ": " ~ name)());
@@ -481,6 +487,41 @@ Attribute[] attached(const Attribute[] attributes) pure nothrow @safe
 }
 
 private:
+
+/// Whether an attribute's value is `$name`, or `$name.name...`: the controller's field of that
+/// name, or a field of that.
+bool isReference(string text) pure nothrow @safe
+{
+    if (text.length < 2 || text[0] != '$')
+        return false;
+    bool start = true;
+    foreach (c; text[1 .. $])
+    {
+        if (c == '.')
+        {
+            if (start)
+                return false;
+            start = true;
+            continue;
+        }
+        if (!(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (!start && c >= '0' && c <= '9')))
+            return false;
+        start = false;
+    }
+    return !start;
+}
+
+/// The controller's field (or property) `path`, as a P: what `$path` says.
+P reference(P, string loc, string attribute, string path, C)(C controller)
+{
+    static assert(!is(C == NoController), loc ~ ": " ~ attribute ~ "=\"$" ~ path ~ "\" needs a controller to read "
+                                        ~ path ~ " from; load the view with View.load(controller)");
+    static assert(__traits(compiles, mixin("controller." ~ path)),
+                  loc ~ ": " ~ C.stringof ~ " has no " ~ path ~ " for " ~ attribute ~ "=\"$" ~ path ~ "\"");
+    static assert(is(typeof(mixin("controller." ~ path)) : P),
+                  loc ~ ": " ~ C.stringof ~ "." ~ path ~ " isn't a " ~ P.stringof ~ ", for " ~ attribute);
+    return mixin("controller." ~ path);
+}
 
 /// The controller's method `name`, as a handler of type H.
 H handler(H, string loc, string attribute, string name, C)(C controller)
@@ -929,6 +970,7 @@ noreturn fail(string file, uint line, string message) pure @safe
 version (unittest)
 {
     import mayfair.widgets;
+    import mayfair.actions : Action;
 
     @View("test.xml")
     class TestController
@@ -937,6 +979,9 @@ version (unittest)
         @xml private TextField name;   // private, as FXML's can be
         Button unmarked;               // not @xml, so left alone
         int saves, presses, initialised;
+        Action saveAction;             // for action="$saveAction"
+
+        this() { saveAction = new Action("Save", "Ctrl+S", { saves++; }); }
 
         void save() { saves++; status.setText("Saved " ~ name.text); }
         void pressed(ref MouseEvent e) { presses++; }
@@ -1047,6 +1092,30 @@ unittest
     assert(c.unmarked is null);
     (cast(Button) root.children[2]).fire();
     assert(c.saves == 1 && c.status.text == "Saved Ann");
+
+    // $name: the controller's field, here an action a menu item and a button both follow
+    auto c2 = new TestController;
+    auto bar = buildText!(`<Column>
+        <Label id="status"/>
+        <TextField id="name"/>
+        <MenuItem action="$saveAction"/>
+        <Button action="$saveAction"/>
+    </Column>`, "test.xml", TestController)(c2);
+    auto item = cast(MenuItem) bar.children[2];
+    auto button = cast(Button) bar.children[3];
+    assert(item.text == "Save" && item.accelerator == "Ctrl+S" && item.action is c2.saveAction);
+    assert(button.text == "Save" && button.tooltip == "Save (Ctrl+S)");
+    button.fire();
+    item.fire();
+    assert(c2.saves == 2, "both do the action");
+    c2.saveAction.setDisable(true);
+    assert(item.disable && button.disable, "and grey out with it");
+    c2.saveAction.setText("Save All");
+    assert(item.text == "Save All" && button.text == "Save All");
+    static assert(!__traits(compiles, buildText!(`<Button action="$nothing"/>`, "t.xml", TestController)(c2)));
+    static assert(!__traits(compiles, buildText!(`<Button action="$status"/>`, "t.xml", TestController)(c2))); // a Label
+    assert(isReference("$save") && !isReference("$") && !isReference("$1a") && !isReference("price $5"));
+    assert(isReference("$commands.save") && !isReference("$a.") && !isReference("$.a") && !isReference("$a..b"));
 
     // Class templates, and what to show of an item
     auto list = View.parse!(`<ListView of="string" items="a b c"/>`)();

@@ -10,7 +10,7 @@
 -->
 <root styleClass="page preview-pane">
     <Row styleClass="toolbar" spacing="4" alignment="centreLeft">
-        <Button id="compileButton" text="%recompile" styleClass="recompile" onAction="compile"/>
+        <Button id="compileButton" styleClass="recompile"/> <!-- the compile command: see useCompile -->
         <ToggleButton id="autoButton" text="%auto_compile" onAction="autoChanged"/>
         <ToggleButton id="logsButton" text="%logs" onAction="toggleLogs"/>
         <Row grow="1"/>

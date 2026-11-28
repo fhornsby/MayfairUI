@@ -9,6 +9,7 @@ import std.path : absolutePath, baseName, buildNormalizedPath, expandTilde;
 import std.string : strip;
 import mayfair;
 import mayfair.code;
+import commands;
 import compiler;
 import documents;
 import files;
@@ -44,19 +45,41 @@ public:
     @xml TabPane tabs;
     @xml Label problemsLabel, serverLabel, mainLabel, positionLabel;
     Header header;     /// The title bar: made by main(), as it's the window's, not the content's
+    Commands commands; /// What it can be asked to do, by its buttons, menus and the keyboard
 
-    /// Called once main.xml's built: the panes connected.
+    this()
+    {
+        commands = new Commands;
+    }
+
+    /// Called once main.xml's built: the panes connected, and the commands too.
     void initialise()
     {
+        with (commands)
+        {
+            openFolder.setOnAction({ chooseProject(); });
+            newFile.setOnAction({ this.files.newFile(); });
+            save.setOnAction({ this.save(); });
+            saveAll.setOnAction({ this.saveAll(); });
+            closeTab.setOnAction({ closeCurrent(); });
+            compile.setOnAction({ this.compile(); });
+            showInPdf.setOnAction({ goToPdf(); });
+            // The panes shown while their actions are on: by the buttons, the menu, F9 and F10
+            files.selectedProperty.addListener((bool was, bool now) { this.files.setVisible(now); });
+            pdf.selectedProperty.addListener((bool was, bool now) { preview.setVisible(now); });
+            // Their shortcuts work anywhere in the window: the SplitPane's its whole content
+            foreach (a; all)
+                split.addAction(a);
+        }
+        preview.useCompile(commands.compile);
+
         files.onOpen = (string path) { open(path); };
         files.onOpenFolder = { chooseProject(); };
-        preview.onCompile = { compile(); };
         preview.onAutoChanged = (bool on) { autoCompile = on; };
         preview.onEngineChanged = (Engine e) { compiler.engine = e; compile(); };
         preview.onProblemChosen = (Problem p) { if (p.file.length) open(p.file, p.line); };
         preview.onSourceWanted = (int page, float x, float y) { goToSource(page, x, y); };
         tabs.selectedIndexProperty.addListener((int was, int now) { showStatus(); });
-        split.setOnKeyPressed((ref KeyEvent e) { shortcut(e); });
         // A folder dropped on the window opens as the project; a file opens with its project
         split.setOnDragOver((ref DragEvent e) {
             if (e.dragboard.hasFiles)
@@ -213,8 +236,12 @@ public:
         saveAll();
         pause.stop();
         preview.compiling();
+        compiling = true;
+        updateCommands(); // Recompile greyed out, and its shortcut idle, until it's done
         auto compiled = project;
         compiler.compile(project, (CompileResult r) {
+            compiling = false;
+            updateCommands();
             if (compiled !is project)
                 return; // a project since closed: its PDF isn't wanted
             problems = r.problems;
@@ -248,10 +275,6 @@ public:
                 open(place.file, place.line);
         });
     }
-
-    /// Shows or hides the files, or the PDF, the others taking their room.
-    void toggleFiles() { files.setVisible(!files.visible); }
-    void togglePdf() { preview.setVisible(!preview.visible); } /// ditto
 
     /// Closes the file in the selected tab, asking first if it has changes.
     void closeCurrent()
@@ -332,6 +355,7 @@ private:
     LanguageServer[] servers;
     Timeline pause;
     bool autoCompile;
+    bool compiling;     // a compile's running
 
     void add(Document d)
     {
@@ -349,8 +373,6 @@ private:
         });
         // Typing: compiled once it pauses, with Auto on
         d.buffer.addListener((ref const BufferChange c) { if (autoCompile) pause.playFromStart(); });
-        // The workspace's shortcuts, before the view takes them: Ctrl+Enter isn't a new line
-        d.view.addKeyFilter((ref KeyEvent e) { shortcut(e); return e.consumed; });
         connect(d);
         tabs.add(d.tab);
         tabs.select(d.tab);
@@ -415,29 +437,10 @@ private:
             .show(split);
     }
 
-    void shortcut(ref KeyEvent e)
-    {
-        if (e.type != KeyEventType.pressed)
-            return;
-        const ctrl = e.control || e.meta;
-        const c = e.code;
-        if (ctrl && c == KeyCode.s && e.shift) saveAll();
-        else if (ctrl && c == KeyCode.s) save();
-        else if (ctrl && (c == KeyCode.enter || c == KeyCode.numpadEnter)) compile();
-        else if (ctrl && c == cast(KeyCode) '.') goToPdf();
-        else if (ctrl && c == KeyCode.o) chooseProject();
-        else if (ctrl && c == KeyCode.n) files.newFile();
-        else if (ctrl && c == KeyCode.w) closeCurrent();
-        else if (c == KeyCode.f9) toggleFiles();
-        else if (c == KeyCode.f10) togglePdf();
-        else
-            return;
-        e.consume();
-    }
-
     void showStatus()
     {
         showPosition();
+        updateCommands();
         int errors, warnings;
         foreach (ref p; problems)
             (p.error ? errors : warnings)++;
@@ -447,6 +450,20 @@ private:
                                 ? (server.serverName.length ? server.serverName : "texlab") : "");
         else if (current && current.language && current.language.name == "LaTeX")
             serverLabel.setText(tr!"no_server");
+    }
+
+    // Which commands can be done now. Their menu items, buttons and shortcuts follow them
+    void updateCommands()
+    {
+        with (commands)
+        {
+            newFile.setDisable(!project);
+            save.setDisable(!current);
+            saveAll.setDisable(!project);
+            closeTab.setDisable(!current);
+            compile.setDisable(!project || !project.mainFile || compiling);
+            showInPdf.setDisable(!current || !preview.compiledPdf.length);
+        }
     }
 
     void showPosition()

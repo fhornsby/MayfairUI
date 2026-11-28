@@ -908,6 +908,8 @@ private:
                 placeCaret(caretMark.position);
                 return true;
             case KeyCode.enter, KeyCode.numpadEnter:
+                // Ctrl+Enter and the like aren't a new line: they're left for the app's actions
+                if (ctrl || alt) return false;
                 if (!_editable) return true;
                 newLine();
                 return true;

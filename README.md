@@ -76,6 +76,11 @@ and adds the toolkit around them.
 - **Styling:** CSS, with variables. The default theme follows the desktop's light or dark mode,
   its icon theme, where it puts the title-bar buttons, and how it smooths text.
 - **Properties:** observable properties that can be listened to, mapped and bound to each other.
+- **Actions:** what an app can do -- Save, Undo, Zoom In -- as `Action`s, each with its name, icon,
+  shortcut and whether it can be done now. Menu items, buttons and the keyboard share one, so
+  greying it out greys out all of them, and its shortcut works in the window, or only in the
+  widget it's added to. Toggle actions keep their toggle buttons and check items in step. In a
+  view, `action="$save"`.
 - **Text:** full Unicode: shaping (HarfBuzz), bidirectional text, line breaking, and
   selectable, copyable labels.
 - **Text editing:** `TextView` and `TextBuffer`, as GTK has them. It scales to files of

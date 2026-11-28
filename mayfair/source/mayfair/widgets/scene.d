@@ -909,6 +909,8 @@ package(mayfair):
         bubble(event);
         if (event.consumed)
             return;
+        if (fireAction(event))
+            return;
         if (event.code == KeyCode.application || event.code == KeyCode.menu
             || (event.code == KeyCode.f10 && event.shift))
         {
@@ -1450,6 +1452,36 @@ private:
         scope_.offerShortcut(event);
         if (!event.consumed && scope_ is _root && _titleBar)
             _titleBar.offerShortcut(event);
+    }
+
+    /*
+        A key nothing took, as an action's shortcut: those of the widget with focus and each it's
+        in, nearest first, then the window's root's -- unless a modal popup has the focus, which
+        keeps the window's shortcuts from going behind it. The first enabled action whose
+        shortcut it is is done. See mayfair.actions.
+    */
+    bool fireAction(ref KeyEvent event)
+    {
+        bool reachedRoot;
+        for (Widget w = focusOwner ? focusOwner : _root; w; w = w.parent)
+        {
+            reachedRoot |= w is _root;
+            foreach (a; w.actions)
+                if (a.matches(event) && a.fire())
+                {
+                    event.consume();
+                    return true;
+                }
+        }
+        const modal = focusScope !is _root;
+        if (!reachedRoot && !modal && _root)
+            foreach (a; _root.actions)
+                if (a.matches(event) && a.fire())
+                {
+                    event.consume();
+                    return true;
+                }
+        return false;
     }
 
     /// Where Tab moves and shortcuts go: the topmost popup that has focus, or the whole tree.

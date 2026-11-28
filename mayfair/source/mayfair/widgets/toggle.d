@@ -138,9 +138,20 @@ public:
     {
         if (disabled)
             return;
-        setSelected(!selected);
+        if (!action)
+            setSelected(!selected); // with an action, the action turns on or off, and this follows it
         super.fire();
     }
+
+protected:
+    override void showAction()
+    {
+        super.showAction();
+        if (auto a = action)
+            setSelected(a.selected);
+    }
+
+public:
 
 protected:
     override void describeAccessible(ref AccessibleNode node)
