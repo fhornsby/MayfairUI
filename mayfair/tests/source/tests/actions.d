@@ -16,12 +16,12 @@ void actions()
     Action save, copyAll, find, windowFind, compile, files;
     int saves, copies, finds, windowFinds, compiles;
     run("actions: shortcuts, where they work, and what follows them", {
-        save = new Action("Save", "Ctrl+S", { saves++; });
-        copyAll = new Action("Copy All", "Ctrl+C", { copies++; });
-        windowFind = new Action("Find in Window", "Ctrl+F", { windowFinds++; });
-        find = new Action("Find", "Ctrl+F", { finds++; });
-        compile = new Action("Compile", "Ctrl+Enter", { compiles++; });
-        files = new Action("Files", "F9");
+        save = new Action("Save", StandardShortcut.save, { saves++; });
+        copyAll = new Action("Copy All", StandardShortcut.copy, { copies++; });
+        windowFind = new Action("Find in Window", StandardShortcut.find, { windowFinds++; });
+        find = new Action("Find", StandardShortcut.find, { finds++; });
+        compile = new Action("Compile", shortcut!"Shortcut+Enter", { compiles++; });
+        files = new Action("Files", shortcut!"F9");
         files.setToggle(true);
 
         field = new TextField("hello");

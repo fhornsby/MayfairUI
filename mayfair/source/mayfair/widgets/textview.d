@@ -28,6 +28,7 @@ module mayfair.widgets.textview;
     the theme's "code" class makes it monospaced.
 */
 
+import mayfair.shortcuts : StandardShortcut;
 import core.time : Duration;
 import std.algorithm : max, min;
 import std.math : ceil, floor, round;
@@ -396,15 +397,15 @@ protected:
     {
         const selected = hasSelection, edits = _editable;
         return new ContextMenu()
-            .add(new MenuItem("Undo", { undo(); }).accelerator("Ctrl+Z").disable(!edits || !_buffer.canUndo))
-            .add(new MenuItem("Redo", { redo(); }).accelerator("Ctrl+Shift+Z").disable(!edits || !_buffer.canRedo))
+            .add(new MenuItem("Undo", { undo(); }).accelerator(StandardShortcut.undo).disable(!edits || !_buffer.canUndo))
+            .add(new MenuItem("Redo", { redo(); }).accelerator(StandardShortcut.redo).disable(!edits || !_buffer.canRedo))
             .add(new MenuSeparator())
-            .add(new MenuItem("Cut", { cut(); }).accelerator("Ctrl+X").disable(!edits || !selected))
-            .add(new MenuItem("Copy", { copy(); }).accelerator("Ctrl+C").disable(!selected))
-            .add(new MenuItem("Paste", { paste(); }).accelerator("Ctrl+V").disable(!edits || !Clipboard.hasText))
+            .add(new MenuItem("Cut", { cut(); }).accelerator(StandardShortcut.cut).disable(!edits || !selected))
+            .add(new MenuItem("Copy", { copy(); }).accelerator(StandardShortcut.copy).disable(!selected))
+            .add(new MenuItem("Paste", { paste(); }).accelerator(StandardShortcut.paste).disable(!edits || !Clipboard.hasText))
             .add(new MenuItem("Delete", { replaceSelection(""); }).disable(!edits || !selected))
             .add(new MenuSeparator())
-            .add(new MenuItem("Select All", { selectAll(); }).accelerator("Ctrl+A"));
+            .add(new MenuItem("Select All", { selectAll(); }).accelerator(StandardShortcut.selectAll));
     }
 
     override void describeAccessible(ref AccessibleNode node)

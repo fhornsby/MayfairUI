@@ -697,6 +697,11 @@ Converted!P convert(P)(string text)
         r.value = f.value;
         r.error = f.error;
     }
+    else static if (__traits(compiles, { P p; string e = P.fromText("", p); }))
+    {
+        // A type that reads itself from text, as Shortcut does: P.fromText gives the error, if any
+        r.error = P.fromText(text, r.value);
+    }
     else static if (__traits(compiles, (const(Value)*[] v, ref StyleContext c, out P p) => convertStyle(v, c, p)))
     {
         // As CSS says it, to read as CSS reads it
@@ -971,6 +976,7 @@ version (unittest)
 {
     import mayfair.widgets;
     import mayfair.actions : Action;
+    import mayfair.shortcuts : StandardShortcut;
 
     @View("test.xml")
     class TestController
@@ -981,7 +987,7 @@ version (unittest)
         int saves, presses, initialised;
         Action saveAction;             // for action="$saveAction"
 
-        this() { saveAction = new Action("Save", "Ctrl+S", { saves++; }); }
+        this() { saveAction = new Action("Save", StandardShortcut.save, { saves++; }); }
 
         void save() { saves++; status.setText("Saved " ~ name.text); }
         void pressed(ref MouseEvent e) { presses++; }
@@ -1103,8 +1109,12 @@ unittest
     </Column>`, "test.xml", TestController)(c2);
     auto item = cast(MenuItem) bar.children[2];
     auto button = cast(Button) bar.children[3];
-    assert(item.text == "Save" && item.accelerator == "Ctrl+S" && item.action is c2.saveAction);
-    assert(button.text == "Save" && button.tooltip == "Save (Ctrl+S)");
+    assert(item.text == "Save" && item.accelerator == StandardShortcut.save && item.action is c2.saveAction);
+    assert(button.tooltip == "Save (" ~ StandardShortcut.save.toString ~ ")");
+    // A shortcut written in a view is read as it's compiled; a mistake in one is a compile error
+    auto quit = View.parse!(`<MenuItem text="Quit" accelerator="Shortcut+Q"/>`)();
+    assert(quit.accelerator == StandardShortcut.quit);
+    static assert(!__traits(compiles, View.parse!(`<MenuItem text="Quit" accelerator="Crtl+Q"/>`)()));
     button.fire();
     item.fire();
     assert(c2.saves == 2, "both do the action");

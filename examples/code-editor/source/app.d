@@ -395,20 +395,20 @@ final class Editor
         auto findButton = new Button().graphic(new Icon("edit-find-symbolic")).accessibleText("Find").tooltip("Find (Ctrl+F)");
         findButton.setOnAction({ showFind(false); });
         auto menu = new ContextMenu()
-            .add(new MenuItem("New File", { add(new Document(null, "")); }).accelerator("Ctrl+N"))
-            .add(new MenuItem("Open File…", { chooseFile(); }).accelerator("Ctrl+O"))
-            .add(new MenuItem("Open Folder…", { chooseFolder(); }).accelerator("Ctrl+Shift+O"))
-            .add(new MenuItem("Save", { save(current); }).accelerator("Ctrl+S"))
-            .add(new MenuItem("Save As…", { saveAs(current); }).accelerator("Ctrl+Shift+S"))
-            .add(new MenuItem("Close Tab", { closeCurrent(); }).accelerator("Ctrl+W"))
+            .add(new MenuItem("New File", { add(new Document(null, "")); }).accelerator(StandardShortcut.new_))
+            .add(new MenuItem("Open File…", { chooseFile(); }).accelerator(StandardShortcut.open))
+            .add(new MenuItem("Open Folder…", { chooseFolder(); }).accelerator(shortcut!"Shortcut+Shift+O"))
+            .add(new MenuItem("Save", { save(current); }).accelerator(StandardShortcut.save))
+            .add(new MenuItem("Save As…", { saveAs(current); }).accelerator(StandardShortcut.saveAs))
+            .add(new MenuItem("Close Tab", { closeCurrent(); }).accelerator(StandardShortcut.close))
             .add(new MenuSeparator())
-            .add(new MenuItem("Find", { showFind(false); }).accelerator("Ctrl+F"))
-            .add(new MenuItem("Replace", { showFind(true); }).accelerator("Ctrl+H"))
-            .add(new MenuItem("Go to Line…", { goToLine(); }).accelerator("Ctrl+G"))
-            .add(new MenuItem("Go to Definition", { if (auto d = current) if (d.lspEditor) d.lspEditor.goToDefinition(d.view.caretPosition); }).accelerator("F12"))
-            .add(new MenuItem("Complete", { if (auto d = current) if (d.lspEditor) d.lspEditor.complete(); }).accelerator("Ctrl+Space"))
+            .add(new MenuItem("Find", { showFind(false); }).accelerator(StandardShortcut.find))
+            .add(new MenuItem("Replace", { showFind(true); }).accelerator(StandardShortcut.replace))
+            .add(new MenuItem("Go to Line…", { goToLine(); }).accelerator(shortcut!"Shortcut+G"))
+            .add(new MenuItem("Go to Definition", { if (auto d = current) if (d.lspEditor) d.lspEditor.goToDefinition(d.view.caretPosition); }).accelerator(shortcut!"F12"))
+            .add(new MenuItem("Complete", { if (auto d = current) if (d.lspEditor) d.lspEditor.complete(); }).accelerator(shortcut!"Shortcut+Space"))
             .add(new MenuSeparator())
-            .add(new MenuItem("Files", { toggleSidebar(); }).accelerator("F9"));
+            .add(new MenuItem("Files", { toggleSidebar(); }).accelerator(shortcut!"F9"));
         auto menuButton = new MenuButton().graphic(new Icon("open-menu-symbolic")).accessibleText("Menu").menu(menu);
         titleBar = new TitleBar("Code")
             .sidebar(sidebar)

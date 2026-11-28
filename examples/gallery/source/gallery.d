@@ -542,9 +542,9 @@ Widget popupsPage(Report report)
     // A menu from a button, as GNOME's main menus are
     auto wrap = new CheckMenuItem("Word wrap", { report("Word wrap toggled"); }).selected(true);
     auto appMenu = new ContextMenu()
-        .add(new MenuItem("New window", { report("New window"); }).accelerator("Ctrl+N"))
-        .add(new MenuItem("Open…", { report("Open"); }).accelerator("Ctrl+O").graphic(new Icon("document-open-symbolic")))
-        .add(new MenuItem("Save", { report("Save"); }).accelerator("Ctrl+S").graphic(new Icon("document-save-symbolic")))
+        .add(new MenuItem("New window", { report("New window"); }).accelerator(StandardShortcut.new_))
+        .add(new MenuItem("Open…", { report("Open"); }).accelerator(StandardShortcut.open).graphic(new Icon("document-open-symbolic")))
+        .add(new MenuItem("Save", { report("Save"); }).accelerator(StandardShortcut.save).graphic(new Icon("document-save-symbolic")))
         .add(new MenuSeparator())
         .add(wrap)
         .add(new MenuItem("Print", { report("Print"); }).disable(true))
@@ -557,27 +557,27 @@ Widget popupsPage(Report report)
     // A menu bar, with submenus; its accelerators work on this page, menus open or not
     auto menuBar = new MenuBar()
         .add(new Menu("File")
-            .add(new MenuItem("New", { report("New"); }).accelerator("Ctrl+N"))
-            .add(new MenuItem("Open…", { report("Open"); }).accelerator("Ctrl+O").graphic(new Icon("document-open-symbolic")))
+            .add(new MenuItem("New", { report("New"); }).accelerator(StandardShortcut.new_))
+            .add(new MenuItem("Open…", { report("Open"); }).accelerator(StandardShortcut.open).graphic(new Icon("document-open-symbolic")))
             .add(new Menu("Open recent")
                 .add(new MenuItem("notes.txt", { report("Open notes.txt"); }))
                 .add(new MenuItem("todo.txt", { report("Open todo.txt"); }))
                 .add(new Menu("Older")
                     .add(new MenuItem("letter.txt", { report("Open letter.txt"); }))))
-            .add(new MenuItem("Save", { report("Save"); }).accelerator("Ctrl+S").graphic(new Icon("document-save-symbolic")))
+            .add(new MenuItem("Save", { report("Save"); }).accelerator(StandardShortcut.save).graphic(new Icon("document-save-symbolic")))
             .add(new MenuSeparator())
-            .add(new MenuItem("Quit", { report("Quit (not really)"); }).accelerator("Ctrl+Q")))
+            .add(new MenuItem("Quit", { report("Quit (not really)"); }).accelerator(StandardShortcut.quit)))
         .add(new Menu("Edit")
-            .add(new MenuItem("Undo", { report("Undo"); }).accelerator("Ctrl+Z"))
-            .add(new MenuItem("Redo", { report("Redo"); }).accelerator("Ctrl+Shift+Z").disable(true))
+            .add(new MenuItem("Undo", { report("Undo"); }).accelerator(StandardShortcut.undo))
+            .add(new MenuItem("Redo", { report("Redo"); }).accelerator(StandardShortcut.redo).disable(true))
             .add(new MenuSeparator())
-            .add(new MenuItem("Find…", { report("Find"); }).accelerator("Ctrl+F")))
+            .add(new MenuItem("Find…", { report("Find"); }).accelerator(StandardShortcut.find)))
         .add(new Menu("View")
-            .add(new CheckMenuItem("Show sidebar", { report("Sidebar toggled"); }).selected(true).accelerator("F9"))
+            .add(new CheckMenuItem("Show sidebar", { report("Sidebar toggled"); }).selected(true).accelerator(shortcut!"F9"))
             .add(new Menu("Zoom")
-                .add(new MenuItem("Zoom in", { report("Zoom in"); }).accelerator("Ctrl+="))
-                .add(new MenuItem("Zoom out", { report("Zoom out"); }).accelerator("Ctrl+-"))
-                .add(new MenuItem("Actual size", { report("Actual size"); }).accelerator("Ctrl+0"))));
+                .add(new MenuItem("Zoom in", { report("Zoom in"); }).accelerator(StandardShortcut.zoomIn))
+                .add(new MenuItem("Zoom out", { report("Zoom out"); }).accelerator(StandardShortcut.zoomOut))
+                .add(new MenuItem("Actual size", { report("Actual size"); }).accelerator(StandardShortcut.zoomReset))));
     menuBar.style("background-colour: var(--field-border), var(--field); background-insets: 0, 1; background-radius: 8, 7;");
 
     // A right click anywhere in the box
@@ -585,9 +585,9 @@ Widget popupsPage(Report report)
     area.style("background-colour: var(--field-border), var(--field); background-insets: 0, 1; background-radius: 8, 7;");
     area.add(new Label("Right-click here, or focus the button and press the Menu key"));
     area.contextMenu(new ContextMenu()
-        .add(new MenuItem("Cut", { report("Cut"); }).accelerator("Ctrl+X"))
-        .add(new MenuItem("Copy", { report("Copy"); }).accelerator("Ctrl+C").graphic(new Icon("edit-copy-symbolic")))
-        .add(new MenuItem("Paste", { report("Paste"); }).accelerator("Ctrl+V").graphic(new Icon("edit-paste-symbolic"))));
+        .add(new MenuItem("Cut", { report("Cut"); }).accelerator(StandardShortcut.cut))
+        .add(new MenuItem("Copy", { report("Copy"); }).accelerator(StandardShortcut.copy).graphic(new Icon("edit-copy-symbolic")))
+        .add(new MenuItem("Paste", { report("Paste"); }).accelerator(StandardShortcut.paste).graphic(new Icon("edit-paste-symbolic"))));
 
     // Drop-downs
     auto size = new ComboBox(["Small", "Medium", "Large", "Extra large"]).selectedIndex(1);

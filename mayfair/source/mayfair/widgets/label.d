@@ -1,5 +1,6 @@
 module mayfair.widgets.label;
 
+import mayfair.shortcuts : StandardShortcut;
 import mayfair.accessibility;
 import mayfair.clipboard;
 import mayfair.layout;
@@ -215,9 +216,9 @@ protected:
         if (!_selectable || (menuOnlyForSelection && _anchor == _caret))
             return null;
         _menu = new ContextMenu()
-            .add(new MenuItem("Copy", { copy(); }).accelerator("Ctrl+C").disable(_anchor == _caret))
+            .add(new MenuItem("Copy", { copy(); }).accelerator(StandardShortcut.copy).disable(_anchor == _caret))
             .add(new MenuSeparator())
-            .add(new MenuItem("Select All", { selectAll(); }).accelerator("Ctrl+A")
+            .add(new MenuItem("Select All", { selectAll(); }).accelerator(StandardShortcut.selectAll)
                  .disable(!_text.length || (selectionStart == 0 && selectionEnd == _text.length)));
         return _menu;
     }

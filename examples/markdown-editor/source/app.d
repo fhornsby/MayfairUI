@@ -231,22 +231,22 @@ class Editor
     {
         return new MenuBar()
             .add(new Menu("File")
-                .add(new MenuItem("New", { add(new Document(null, "")); }).accelerator("Ctrl+N"))
+                .add(new MenuItem("New", { add(new Document(null, "")); }).accelerator(StandardShortcut.new_))
                 .add(new MenuItem("Open…", {
                         new FileChooser().title("Open a Markdown file").addFilter("Markdown", "md", "markdown")
                             .showOpenDialog(root, (string file) { if (file) open(file); });
-                    }).accelerator("Ctrl+O").graphic(new Icon("document-open-symbolic")))
+                    }).accelerator(StandardShortcut.open).graphic(new Icon("document-open-symbolic")))
                 .add(new MenuItem("Open folder…", {
                         new FileChooser().title("Open a folder")
                             .showDirectoryDialog(root, (string folder) { if (folder) openFolder(folder); });
-                    }).accelerator("Ctrl+Shift+O").graphic(new Icon("folder-open-symbolic")))
-                .add(new MenuItem("Save", { save(); }).accelerator("Ctrl+S").graphic(new Icon("document-save-symbolic")))
-                .add(new MenuItem("Save as…", { saveAs(); }).accelerator("Ctrl+Shift+S"))
+                    }).accelerator(shortcut!"Shortcut+Shift+O").graphic(new Icon("folder-open-symbolic")))
+                .add(new MenuItem("Save", { save(); }).accelerator(StandardShortcut.save).graphic(new Icon("document-save-symbolic")))
+                .add(new MenuItem("Save as…", { saveAs(); }).accelerator(StandardShortcut.saveAs))
                 .add(new MenuSeparator())
-                .add(new MenuItem("Quit", { App.quit(); }).accelerator("Ctrl+Q")))
+                .add(new MenuItem("Quit", { App.quit(); }).accelerator(StandardShortcut.quit)))
             .add(new Menu("View")
                 .add(showPreview = new CheckMenuItem("Show preview", { preview.visible(showPreview.selected); })
-                    .selected(true).accelerator("F9")));
+                    .selected(true).accelerator(shortcut!"F9")));
     }
 }
 

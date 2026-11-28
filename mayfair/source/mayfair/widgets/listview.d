@@ -1,5 +1,6 @@
 module mayfair.widgets.listview;
 
+import mayfair.shortcuts : StandardShortcut;
 import std.array : join;
 import std.conv : to;
 import mayfair.accessibility;
@@ -250,9 +251,9 @@ protected:
     override Popup defaultContextMenu()
     {
         auto menu = new ContextMenu()
-            .add(new MenuItem("Copy", { copy(); }).accelerator("Ctrl+C").disable(_selection.count == 0));
+            .add(new MenuItem("Copy", { copy(); }).accelerator(StandardShortcut.copy).disable(_selection.count == 0));
         if (_selectionMode == SelectionMode.multiple)
-            menu.add(new MenuItem("Select All", { selectAll(); }).accelerator("Ctrl+A")
+            menu.add(new MenuItem("Select All", { selectAll(); }).accelerator(StandardShortcut.selectAll)
                      .disable(_selection.count == _items.length));
         return menu;
     }

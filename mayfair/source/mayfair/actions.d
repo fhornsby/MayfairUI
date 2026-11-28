@@ -1,6 +1,7 @@
 module mayfair.actions;
 
 import mayfair.properties;
+import mayfair.shortcuts;
 import mayfair.widgets.input : KeyEvent;
 
 /*
@@ -13,7 +14,7 @@ import mayfair.widgets.input : KeyEvent;
     shortcut, what it does, and -- the part that's easy to get wrong -- whether it can be done just
     now. An action says all of that once, and the menu item, the button and the shortcut follow it:
 
-        auto save = new Action("Save", "Ctrl+S", { document.save(); }).iconName("document-save-symbolic");
+        auto save = new Action("Save", StandardShortcut.save, { document.save(); }).iconName("document-save-symbolic");
         root.addAction(save);                        // Ctrl+S works anywhere in the window
 
         menu.add(new MenuItem().action(save));       // "Save   Ctrl+S"
@@ -39,9 +40,13 @@ import mayfair.widgets.input : KeyEvent;
 final class Action
 {
 public:
-    /// An action called `text`, with the shortcut `accelerator` -- "Ctrl+S", "F5" -- if it has one,
-    /// that does `handler` when it's done.
-    this(string text, string accelerator = null, void delegate() handler = null)
+    /*
+        An action called `text`, with the shortcut `accelerator` if it has one, that does `handler`
+        when it's done. The shortcut's a Shortcut (see mayfair.shortcuts): the platform's own for
+        what every app does, StandardShortcut.save, or one written and checked as it's compiled,
+        shortcut!"Shortcut+Shift+E".
+    */
+    this(string text, Shortcut accelerator = Shortcut.init, void delegate() handler = null)
     {
         _text = text;
         _accelerator = accelerator;
@@ -54,9 +59,8 @@ public:
     /// Its icon, from the icon theme: a button shows this rather than its text.
     mixin(declareProperty!(string, "iconName", "null"));
 
-    /// Its shortcut, as "Ctrl+S", "Ctrl+Shift+Z", "F5" or "Delete": modifiers and a key joined by
-    /// "+". Null for none.
-    mixin(declareProperty!(string, "accelerator", "null"));
+    /// Its shortcut: Shortcut.init for none. See mayfair.shortcuts.
+    mixin(declareProperty!(Shortcut, "accelerator", "Shortcut.init"));
 
     /// Whether it can't be done now. Its items and buttons are greyed out, and its shortcut does
     /// nothing: the key goes on to whatever else might want it.
@@ -92,14 +96,13 @@ public:
     /// Whether `event` is its shortcut.
     final bool matches(ref const KeyEvent event) const
     {
-        import mayfair.widgets.menu : isAccelerator;
-        return _accelerator.length && isAccelerator(_accelerator, event);
+        return _accelerator.matches(event);
     }
 
     /// What a button's tooltip says: its text, and its shortcut after it, "Save (Ctrl+S)".
     final string description() const
     {
-        return _accelerator.length ? _text ~ " (" ~ _accelerator ~ ")" : _text;
+        return _accelerator ? _text ~ " (" ~ _accelerator.toString ~ ")" : _text;
     }
 
 private:
@@ -111,7 +114,7 @@ unittest
     import mayfair.widgets.input : KeyCode;
 
     int saved;
-    auto save = new Action("Save", "Ctrl+S", { saved++; });
+    auto save = new Action("Save", shortcut!"Ctrl+S", { saved++; });
     KeyEvent e;
     e.code = KeyCode.s;
     e.control = true;
@@ -124,7 +127,7 @@ unittest
     assert(save.description == "Save (Ctrl+S)");
 
     // A toggle turns on and off as it's done
-    auto files = new Action("Files", "F9").toggle(true);
+    auto files = new Action("Files", shortcut!"F9").toggle(true);
     files.fire();
     assert(files.selected);
     files.fire();

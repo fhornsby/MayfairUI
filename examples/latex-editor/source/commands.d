@@ -27,15 +27,15 @@ final class Commands
 
     this()
     {
-        openFolder = new Action(tr!"open_folder", "Ctrl+O").iconName("folder-open-symbolic");
-        newFile = new Action(tr!"new_file", "Ctrl+N").iconName("document-new-symbolic");
-        save = new Action(tr!"save", "Ctrl+S");
-        saveAll = new Action(tr!"save_all", "Ctrl+Shift+S");
-        closeTab = new Action(tr!"close_tab", "Ctrl+W");
-        compile = new Action(tr!"recompile", "Ctrl+Enter");
-        showInPdf = new Action(tr!"go_to_pdf", "Ctrl+.").iconName("go-next-symbolic");
-        files = new Action(tr!"files_panel", "F9").iconName("sidebar-show-symbolic").toggle(true).selected(true);
-        pdf = new Action(tr!"pdf_panel", "F10").iconName("x-office-document-symbolic").toggle(true).selected(true);
+        openFolder = new Action(tr!"open_folder", StandardShortcut.open).iconName("folder-open-symbolic");
+        newFile = new Action(tr!"new_file", StandardShortcut.new_).iconName("document-new-symbolic");
+        save = new Action(tr!"save", StandardShortcut.save);
+        saveAll = new Action(tr!"save_all", shortcut!"Shortcut+Shift+S");
+        closeTab = new Action(tr!"close_tab", StandardShortcut.close);
+        compile = new Action(tr!"recompile", shortcut!"Shortcut+Enter");
+        showInPdf = new Action(tr!"go_to_pdf", shortcut!"Shortcut+.").iconName("go-next-symbolic");
+        files = new Action(tr!"files_panel", shortcut!"F9").iconName("sidebar-show-symbolic").toggle(true).selected(true);
+        pdf = new Action(tr!"pdf_panel", shortcut!"F10").iconName("x-office-document-symbolic").toggle(true).selected(true);
     }
 
     /// Every one: for the window to take their shortcuts.

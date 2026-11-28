@@ -90,7 +90,7 @@ void menus()
     Stack area;
     string[] done;
     run("popups: menus", {
-        open = new MenuItem("Open", { done ~= "open"; }).accelerator("Ctrl+O");
+        open = new MenuItem("Open", { done ~= "open"; }).accelerator(StandardShortcut.open);
         save = new MenuItem("Save", { done ~= "save"; });
         wrap = new CheckMenuItem("Wrap", { done ~= "wrap"; });
         menu = new ContextMenu().add(open).add(new MenuSeparator()).add(new MenuItem("Print").disable(true))
@@ -153,13 +153,13 @@ void menuBars()
     Button content;
     string[] done;
     run("popups: menu bars", {
-        open = new MenuItem("Open", { done ~= "open"; }).accelerator("Ctrl+O");
+        open = new MenuItem("Open", { done ~= "open"; }).accelerator(StandardShortcut.open);
         notes = new MenuItem("notes.txt", { done ~= "notes"; });
         recent = new Menu("Open recent").add(notes).add(new MenuItem("todo.txt", { done ~= "todo"; }));
         file = new Menu("File").add(open).add(recent).add(new MenuSeparator())
-            .add(new MenuItem("Quit", { done ~= "quit"; }).accelerator("Ctrl+Q").disable(true));
-        undo = new MenuItem("Undo", { done ~= "undo"; }).accelerator("Ctrl+Z");
-        wrap = new CheckMenuItem("Wrap", { done ~= "wrap"; }).accelerator("Ctrl+Shift+W");
+            .add(new MenuItem("Quit", { done ~= "quit"; }).accelerator(StandardShortcut.quit).disable(true));
+        undo = new MenuItem("Undo", { done ~= "undo"; }).accelerator(StandardShortcut.undo);
+        wrap = new CheckMenuItem("Wrap", { done ~= "wrap"; }).accelerator(shortcut!"Shortcut+Shift+W");
         edit = new Menu("Edit").add(undo).add(wrap);
         bar = new MenuBar().add(file).add(edit);
         content = new Button("Content").onAction({ done ~= "content"; });

@@ -5,6 +5,7 @@ public import mayfair.widgets;
 public import mayfair.theme;
 public import mayfair.animation;
 public import mayfair.actions;
+public import mayfair.shortcuts;
 public import mayfair.autowire;
 public import mayfair.clipboard;
 public import mayfair.desktop : Desktop, DesktopSettings, DesktopSource, SubpixelOrder, TextAntialiasing;

@@ -9,6 +9,7 @@ import mayfair.widgets.button;
 import mayfair.widgets.buttonbase;
 import mayfair.widgets.icon;
 import mayfair.widgets.input;
+import mayfair.shortcuts;
 import mayfair.widgets.label;
 import mayfair.widgets.layouts;
 import mayfair.widgets.popup;
@@ -21,8 +22,8 @@ import mayfair.widgets.widget;
     ContextMenu, which a MenuButton shows too.
 
         auto menu = new ContextMenu()
-            .add(new MenuItem("Cut", { cut(); }).accelerator("Ctrl+X"))
-            .add(new MenuItem("Copy", { copy(); }).accelerator("Ctrl+C").graphic(new Icon("edit-copy-symbolic")))
+            .add(new MenuItem("Cut", { cut(); }).accelerator(StandardShortcut.cut))
+            .add(new MenuItem("Copy", { copy(); }).accelerator(StandardShortcut.copy).graphic(new Icon("edit-copy-symbolic")))
             .add(new MenuSeparator())
             .add(new CheckMenuItem("Word wrap").selected(true));
         editor.setContextMenu(menu);
@@ -49,7 +50,7 @@ import mayfair.widgets.widget;
         <MenuButton>
             <menu>
                 <ContextMenu>
-                    <MenuItem text="Open…" accelerator="Ctrl+O" onAction="open"/>
+                    <MenuItem text="Open…" accelerator="Shortcut+O" onAction="open"/>
                     <MenuSeparator/>
                     <MenuItem text="Quit" onAction="quit"/>
                 </ContextMenu>
@@ -309,7 +310,7 @@ private:
 /*
     One thing a menu does. JavaFX's MenuItem.
 
-        new MenuItem("Save", { save(); }).accelerator("Ctrl+S").graphic(new Icon("document-save-symbolic"))
+        new MenuItem("Save", { save(); }).accelerator(StandardShortcut.save).graphic(new Icon("document-save-symbolic"))
 
     `accelerator` is what it says at the right: the shortcut that does the same thing, such as
     "Ctrl+S", "Ctrl+Shift+Z" or "F5". In a menu bar's menus, it's the item's shortcut too, and
@@ -330,8 +331,9 @@ public:
             setOnAction(handler);
     }
 
-    /// The shortcut shown at its right, such as "Ctrl+S".
-    mixin(declareProperty!(string, "accelerator", "null", q{ showAccelerator(); }));
+    /// The shortcut shown at its right, such as Ctrl+S, in the platform's way of writing it: see
+    /// mayfair.shortcuts. In a menu bar it works while the bar's in the window, menus open or not.
+    mixin(declareProperty!(Shortcut, "accelerator", "Shortcut.init", q{ showAccelerator(); }));
 
     /// Chooses it: does what it does, and puts its menu away first, and any it was opened from.
     override void fire()
@@ -398,8 +400,8 @@ protected:
     override void describeAccessible(ref AccessibleNode node)
     {
         super.describeAccessible(node);
-        if (_accelerator.length)
-            node.description(_accelerator);
+        if (_accelerator)
+            node.description(_accelerator.toString);
     }
 
 package:
@@ -413,20 +415,20 @@ private:
 
     void showAccelerator()
     {
-        if (_accelerator.length && !_acceleratorLabel)
+        if (_accelerator && !_acceleratorLabel)
         {
-            _acceleratorLabel = new Label(_accelerator).accessibleHidden(true);
+            _acceleratorLabel = new Label(_accelerator.toString).accessibleHidden(true);
             _acceleratorLabel.styleClass.remove("label");
             _acceleratorLabel.styleClass.add("accelerator");
             adopt(_acceleratorLabel);
         }
-        else if (_acceleratorLabel && !_accelerator.length)
+        else if (_acceleratorLabel && !_accelerator)
         {
             remove(_acceleratorLabel);
             _acceleratorLabel = null;
         }
         else if (_acceleratorLabel)
-            _acceleratorLabel.setText(_accelerator);
+            _acceleratorLabel.setText(_accelerator.toString);
     }
 }
 
@@ -714,7 +716,7 @@ package:
             }
             else if (auto item = cast(MenuItem) w)
             {
-                if (item.accelerator.length && isAccelerator(item.accelerator, event))
+                if (item.accelerator.matches(event))
                 {
                     item.fire();
                     return true;
@@ -734,12 +736,12 @@ private:
 
         auto bar = new MenuBar()
             .add(new Menu("File")
-                .add(new MenuItem("Open…", { open(); }).accelerator("Ctrl+O"))
+                .add(new MenuItem("Open…", { open(); }).accelerator(StandardShortcut.open))
                 .add(new Menu("Open recent").add(new MenuItem("notes.txt", { open("notes.txt"); })))
                 .add(new MenuSeparator())
-                .add(new MenuItem("Quit", { quit(); }).accelerator("Ctrl+Q")))
+                .add(new MenuItem("Quit", { quit(); }).accelerator(StandardShortcut.quit)))
             .add(new Menu("Edit")
-                .add(new MenuItem("Undo", { undo(); }).accelerator("Ctrl+Z")));
+                .add(new MenuItem("Undo", { undo(); }).accelerator(StandardShortcut.undo)));
 
     A press on a title opens its menu below it, and a press on it again closes it. While a menu is
     open the bar is still the pointer's, and moving along it opens each title's menu in turn. F10
@@ -840,89 +842,3 @@ private:
     Menu[] _menus;
 }
 
-/*
-    Whether `event` is the key `accelerator` names: modifiers and a key joined by "+", such as
-    "Ctrl+S", "Ctrl+Shift+Z", "Alt+F4" or "F5". The key is a letter, a digit or other character,
-    F1 to F12, or one of Delete, Insert, Home, End, PageUp, PageDown, Escape, Enter, Space, Tab,
-    Backspace, Up, Down, Left and Right. The modifiers have to be just those held down.
-*/
-package(mayfair) bool isAccelerator(string accelerator, ref const KeyEvent event)
-{
-    import std.conv : to;
-    import std.string : indexOf, toLower;
-    bool control, shift, alt, meta;
-    string key = accelerator;
-    for (auto plus = key.indexOf('+'); plus > 0 && plus < key.length - 1; plus = key.indexOf('+'))
-    {
-        switch (key[0 .. plus].toLower)
-        {
-            case "ctrl", "control": control = true; break;
-            case "shift": shift = true; break;
-            case "alt": alt = true; break;
-            case "super", "meta", "cmd", "command": meta = true; break;
-            default: return false;
-        }
-        key = key[plus + 1 .. $];
-    }
-    if (control != event.control || shift != event.shift || alt != event.alt || meta != event.meta)
-        return false;
-
-    KeyCode code;
-    const name = key.toLower;
-    if (name.length == 1)
-        code = cast(KeyCode) name[0]; // a key's code is its unshifted character, a letter's lower case
-    else if (name.length <= 3 && name[0] == 'f' && name[1] >= '1' && name[1] <= '9')
-    {
-        uint n;
-        try n = name[1 .. $].to!uint;
-        catch (Exception) return false;
-        if (n < 1 || n > 12)
-            return false;
-        code = cast(KeyCode) (KeyCode.f1 + n - 1);
-    }
-    else switch (name)
-    {
-        case "delete", "del": code = KeyCode.delete_; break;
-        case "insert", "ins": code = KeyCode.insert; break;
-        case "home": code = KeyCode.home; break;
-        case "end": code = KeyCode.end; break;
-        case "pageup", "pgup": code = KeyCode.pageUp; break;
-        case "pagedown", "pgdn": code = KeyCode.pageDown; break;
-        case "escape", "esc": code = KeyCode.escape; break;
-        case "enter", "return": code = KeyCode.enter; break;
-        case "space": code = KeyCode.space; break;
-        case "tab": code = KeyCode.tab; break;
-        case "backspace": code = KeyCode.backspace; break;
-        case "up": code = KeyCode.up; break;
-        case "down": code = KeyCode.down; break;
-        case "left": code = KeyCode.left; break;
-        case "right": code = KeyCode.right; break;
-        default: return false;
-    }
-    return event.code == code || (code == KeyCode.enter && event.code == KeyCode.numpadEnter);
-}
-
-unittest
-{
-    KeyEvent e;
-    e.type = KeyEventType.pressed;
-    e.code = KeyCode.s;
-    e.control = true;
-    assert(isAccelerator("Ctrl+S", e));
-    assert(!isAccelerator("Ctrl+Shift+S", e));
-    assert(!isAccelerator("S", e));
-    e.shift = true;
-    e.code = KeyCode.z;
-    assert(isAccelerator("Ctrl+Shift+Z", e));
-    assert(isAccelerator("shift+control+z", e));
-    e = KeyEvent.init;
-    e.code = KeyCode.f5;
-    assert(isAccelerator("F5", e));
-    assert(!isAccelerator("F15", e));
-    e.code = KeyCode.delete_;
-    assert(isAccelerator("Del", e));
-    e.control = true;
-    e.code = cast(KeyCode) '+';
-    assert(isAccelerator("Ctrl++", e));
-    assert(!isAccelerator("Hyper+X", e));
-}

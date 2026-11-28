@@ -81,6 +81,14 @@ and adds the toolkit around them.
   greying it out greys out all of them, and its shortcut works in the window, or only in the
   widget it's added to. Toggle actions keep their toggle buttons and check items in step. In a
   view, `action="$save"`.
+- **Shortcuts:** a `Shortcut` is a key and its modifiers. There are three ways to make one:
+  - typed: `Shortcut(KeyCode.s, Modifier.shortcut)`;
+  - written, and checked as it's compiled: `shortcut!"Shortcut+S"`, where a typo is a compile
+    error, as it is in a view's `accelerator="..."`;
+  - the platform's own: `StandardShortcut.redo` is Ctrl+Shift+Z on Linux, Ctrl+Y on Windows.
+
+  `Shortcut` as a modifier is Ctrl, or Command on macOS, and each shortcut writes itself as the
+  platform does in menus.
 - **Text:** full Unicode: shaping (HarfBuzz), bidirectional text, line breaking, and
   selectable, copyable labels.
 - **Text editing:** `TextView` and `TextBuffer`, as GTK has them. It scales to files of

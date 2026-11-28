@@ -1,5 +1,6 @@
 module mayfair.widgets.textinputcontrol;
 
+import mayfair.shortcuts : StandardShortcut;
 import core.time : Duration;
 import mayfair.accessibility;
 import mayfair.animation;
@@ -442,12 +443,12 @@ protected:
     {
         const selected = _anchor != _caretPosition, edits = canEdit();
         _menu = new ContextMenu()
-            .add(new MenuItem("Cut", { cut(); }).accelerator("Ctrl+X").disable(!edits || !selected || concealsText))
-            .add(new MenuItem("Copy", { copy(); }).accelerator("Ctrl+C").disable(!selected || concealsText))
-            .add(new MenuItem("Paste", { paste(); }).accelerator("Ctrl+V").disable(!edits || !Clipboard.hasText))
+            .add(new MenuItem("Cut", { cut(); }).accelerator(StandardShortcut.cut).disable(!edits || !selected || concealsText))
+            .add(new MenuItem("Copy", { copy(); }).accelerator(StandardShortcut.copy).disable(!selected || concealsText))
+            .add(new MenuItem("Paste", { paste(); }).accelerator(StandardShortcut.paste).disable(!edits || !Clipboard.hasText))
             .add(new MenuItem("Delete", { replaceSelection(""); }).disable(!edits || !selected))
             .add(new MenuSeparator())
-            .add(new MenuItem("Select All", { selectAll(); }).accelerator("Ctrl+A")
+            .add(new MenuItem("Select All", { selectAll(); }).accelerator(StandardShortcut.selectAll)
                  .disable(!_text.length || (selectionStart == 0 && selectionEnd == _text.length)));
         return _menu;
     }
