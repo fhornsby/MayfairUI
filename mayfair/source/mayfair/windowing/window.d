@@ -16,6 +16,8 @@ import mayfair.windowing.accessibility;
 import mayfair.windowing.app;
 import mayfair.windowing.backend;
 import mayfair.windowing.popupwindow;
+import mayfair.clipboard : Offer;
+import mayfair.dragout : DragImage;
 
 /*
     A window: a Scene, in a window of the desktop's, with a renderer of its own drawing it. The
@@ -438,6 +440,7 @@ package(mayfair):
         backend = desktop.newWindow();
         backend.open(sdl, drawsDecorations);
         _scene.popupWindows = new Popups;
+        _scene.dragOutHost = new DragsOut;
         if (drawsDecorations)
             applyFrame();
         _scene.nativeWindow = sdl;
@@ -473,6 +476,7 @@ package(mayfair):
         _scene.renderer = null;
         _scene.windowControls = null;
         _scene.popupWindows = null;
+        _scene.dragOutHost = null;
         foreach (s; popupSurfaces)
             s.destroy(); // before their parent goes, which SDL would take them with
         popupSurfaces = null;
@@ -968,6 +972,18 @@ package(mayfair):
     /*
         What the title bar Mayfair draws asks the window to do.
     */
+    // A drag taken out of the window: the backend's to hand to the desktop, if it can (see mayfair.dragout)
+    final class DragsOut : DragOutHost {
+        bool startDragOut(Offer offer, const(TransferMode)[] modes, DragImage image, void delegate(TransferMode) finished) {
+            auto out_ = backend ? backend.dragOut() : null;
+            if (!out_ || out_.active)
+                return false;
+            const started = out_.start(sdl, offer, modes, image, finished);
+            trace("drag  out of the window: %s", started ? "handed to the desktop".ptr : "couldn't be".ptr);
+            return started;
+        }
+    }
+
     final class Controls : WindowControls {
         void close() { requestClose(); }
         void minimise() { SDL_MinimizeWindow(sdl); }

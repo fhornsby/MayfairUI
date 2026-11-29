@@ -12,7 +12,6 @@ import mayfair.widgets.layouts;
 import mayfair.widgets.scrollpane;
 import mayfair.widgets.styling;
 import mayfair.widgets.widget;
-import mayfair.clipboard : ClipboardContent;
 
 /*
     One page at a time, with a row of tabs to choose between them. JavaFX's TabPane.
@@ -401,7 +400,8 @@ public:
                 foreach (i, t; _pane._tabs)
                     if (t is _tab)
                         _pane._dragFrom = i;
-                board.setContent(new ClipboardContent().putText(_tab.text));
+                // Nothing on the dragboard: a tab's the app's alone, and isn't offered to the
+                // desktop if it's dragged out of the window (see mayfair.dragout)
                 pseudoClassStateChanged(pseudo!"dragging", true);
                 event.consume();
                 return;

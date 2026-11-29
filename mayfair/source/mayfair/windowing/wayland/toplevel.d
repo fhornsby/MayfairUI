@@ -44,6 +44,11 @@ struct WindowMover
             registryInterface = dlsym(lib, "wl_registry_interface");
             seatInterface = dlsym(lib, "wl_seat_interface");
             pointerInterface = dlsym(lib, "wl_pointer_interface");
+            // For dragging out of the window (see mayfair.windowing.wayland.dragout), which does
+            // without if any's missing
+            static foreach (name; ["data_device_manager", "data_device", "data_source", "data_offer",
+                                   "compositor", "surface", "shm", "shm_pool", "buffer"])
+                mixin("interfaces." ~ name ~ " = dlsym(lib, \"wl_" ~ name ~ "_interface\");");
             if (!found || !registryInterface || !seatInterface || !pointerInterface)
             {
                 close();
@@ -91,6 +96,9 @@ struct WindowMover
         {
             import core.sys.posix.dlfcn : dlclose;
             if (pointer) fn.proxy_destroy(pointer);
+            if (dataDeviceManager) fn.proxy_destroy(dataDeviceManager);
+            if (compositor) fn.proxy_destroy(compositor);
+            if (shm) fn.proxy_destroy(shm);
             if (seat) fn.proxy_destroy(seat);
             if (registry) fn.proxy_destroy(registry);
             if (queue) fn.event_queue_destroy(queue);
@@ -136,8 +144,9 @@ struct WindowMover
         return true;
     }
 
-private:
-    // libwayland-client, as it names them less the "wl_"
+package(mayfair.windowing.wayland):
+    // libwayland-client, as it names them less the "wl_". The seat's, and what's bound beside it,
+    // are this package's, for dragging out (see mayfair.windowing.wayland.dragout)
     struct Functions
     {
         extern (C) nothrow @nogc:
@@ -145,6 +154,8 @@ private:
         void function(void*) event_queue_destroy;
         int function(void*, void*) display_roundtrip_queue;
         int function(void*, void*) display_dispatch_queue_pending;
+        int function(void*, void*) display_dispatch_queue;
+        int function(void*) display_flush;
         void* function(void*) proxy_create_wrapper;
         void function(void*) proxy_wrapper_destroy;
         void function(void*, void*) proxy_set_queue;
@@ -157,6 +168,14 @@ private:
     void* lib;
     const(void)* registryInterface, seatInterface, pointerInterface;
     void* display, queue, registry, seat, pointer;
+
+    // What dragging out of the window needs, bound as the registry tells of them
+    struct Interfaces
+    {
+        const(void)* data_device_manager, data_device, data_source, data_offer, compositor, surface, shm, shm_pool, buffer;
+    }
+    Interfaces interfaces;
+    void* dataDeviceManager, compositor, shm;
     uint pressSerial; // the last press's
     bool held;        // and whether it's still down
     ScrollSource source; // what the last scroll was from
@@ -196,9 +215,24 @@ private:
     static extern (C) void global(void* data, void* registry, uint name, const(char)* iface, uint version_) nothrow @nogc
     {
         auto self = cast(WindowMover*) data;
+        enum bind = 0;
+        void* bindIt(const(void)* interface_, const(char)* called, uint upTo)
+        {
+            if (!interface_)
+                return null;
+            const v = version_ < upTo ? version_ : upTo;
+            return self.fn.proxy_marshal_flags(registry, bind, interface_, v, 0, name, called, v, null);
+        }
+        // Version 3 of the data device manager, for drags' actions; the compositor before 5,
+        // where a surface's attach still takes the offset a drag's picture is placed by
+        if (!self.dataDeviceManager && strcmp(iface, "wl_data_device_manager") == 0)
+            self.dataDeviceManager = bindIt(self.interfaces.data_device_manager, iface, 3);
+        else if (!self.compositor && strcmp(iface, "wl_compositor") == 0)
+            self.compositor = bindIt(self.interfaces.compositor, iface, 4);
+        else if (!self.shm && strcmp(iface, "wl_shm") == 0)
+            self.shm = bindIt(self.interfaces.shm, iface, 1);
         if (self.seat || strcmp(iface, "wl_seat") != 0)
             return; // the first seat: a desktop has one
-        enum bind = 0;
         const v = version_ < maxVersion ? version_ : maxVersion;
         self.seat = self.fn.proxy_marshal_flags(registry, bind, self.seatInterface, v, 0, name, "wl_seat".ptr, v, null);
         if (self.seat)

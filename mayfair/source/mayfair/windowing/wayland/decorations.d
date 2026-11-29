@@ -16,6 +16,8 @@ import core.stdc.string : strcmp;
 */
 bool onWayland() nothrow @nogc
 {
+  version (Posix)
+  {
     import core.sys.posix.strings : strncasecmp;
     auto driver = getenv("SDL_VIDEO_DRIVER");
     if (!driver || !*driver)
@@ -30,6 +32,9 @@ bool onWayland() nothrow @nogc
     }
     const display = getenv("WAYLAND_DISPLAY");
     return display && *display;
+  }
+  else
+    return false; // Wayland's Linux's and the BSDs' only
 }
 
 /*

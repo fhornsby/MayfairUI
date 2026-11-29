@@ -111,6 +111,13 @@ and adds the toolkit around them.
   - Where it's dropped hears `onDragDropped`, and the source hears `onDragDone`, saying whether
     it was moved or copied. Ctrl copies; Escape abandons it.
   - Files and text dragged in from other apps are dropped the same way.
+  - Out to other apps and the desktop: dragged out of the window, a drag is handed to the
+    desktop's own drag and drop, with its picture, behind one interface (`mayfair.dragout`):
+    - Wayland, through the compositor's data device: tried on Weston;
+    - Windows, through OLE's `DoDragDrop`;
+    - macOS, through an `NSDraggingSession`.
+
+    Brought back over the window, it's the app's own again.
   - Built in: tabs dragged into another order (`tabDragPolicy`), and text dragged within and
     between `TextView`s.
 - **Clipboard:** text, HTML, files, pictures and an app's own formats, several at once
@@ -283,9 +290,10 @@ What's still to be done, that I know of:
 - Test on macOS, Windows and ARM64, and with PDFs and annotations from more producers.
 
 **Drag and drop**
-- Dragging out of an app, to another app or the desktop: within an app works, and dropping in
-  from outside, but SDL can't start a drag the desktop sees. On Wayland, that's Mayfair talking
-  to the compositor's data device itself.
+- Dragging out on Windows and macOS: written and type-checked, but not yet tried on either.
+- Dragging out on X11, which needs XDND. A drag there stays in the window.
+- Dropped on another Mayfair app (or any SDL one), a drag is always copied, even when the
+  widget it's dropped on took it as a move: SDL's side of a drop only ever takes copies.
 - Knowing what's dragged in from another app before it's dropped, so a widget can refuse it
   while it's dragged over: SDL only gives the files or text once they're dropped.
 - Dragging text in `TextField` and `TextArea`, as `TextView` does.

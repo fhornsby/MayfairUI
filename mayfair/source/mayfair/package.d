@@ -8,6 +8,7 @@ public import mayfair.actions;
 public import mayfair.shortcuts;
 public import mayfair.autowire;
 public import mayfair.clipboard;
+public import mayfair.dragout : DragImage, DragOut;
 public import mayfair.desktop : Desktop, DesktopSettings, DesktopSource, SubpixelOrder, TextAntialiasing;
 public import mayfair.filechooser;
 public import mayfair.notifications : Notification, NotificationBackend, NotificationContent, Urgency;

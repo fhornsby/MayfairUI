@@ -246,3 +246,119 @@ void inApp()
 }
 
 private float abs(float v) { return v < 0 ? -v : v; }
+
+/*
+    A drag taken out of the window: handed to the desktop -- here a stand-in for it -- with what's
+    dragged in every format, its modes and its picture, once the pointer leaves the window, and
+    the picture in the window gone. Dropped on another app, the source hears what it did; brought
+    back over the window, it's the app's own again, and dropped there knowing where it's from. A
+    drag with nothing on its dragboard -- a tab's -- isn't handed out at all.
+*/
+void out_()
+{
+    final class FakeDesktop : DragOutHost
+    {
+        Offer offer;
+        const(TransferMode)[] modes;
+        DragImage image;
+        void delegate(TransferMode) finished;
+        int started;
+        bool startDragOut(Offer offer, const(TransferMode)[] modes, DragImage image, void delegate(TransferMode) finished)
+        {
+            started++;
+            this.offer = offer;
+            this.modes = modes;
+            this.image = image;
+            this.finished = finished;
+            return true;
+        }
+    }
+    Label source, zone, private_;
+    Column root;
+    TransferMode[] done;
+    string[] dropped;
+    FakeDesktop desktop;
+    run("drag and drop: out of the window", {
+        root = new Column().padding(16).spacing(16).fillWidth(false);
+        source = new Label("apple").prefSize(120, 40);
+        private_ = new Label("app only").prefSize(120, 40);
+        zone = new Label("Fruit bowl").prefSize(200, 80);
+        source.onDragDetected((ref MouseEvent e) {
+            auto board = source.startDragAndDrop(TransferMode.move, TransferMode.copy);
+            board.setContent(new ClipboardContent().putText("apple"));
+            board.setDragView(new Label("an apple"), 4, 4);
+            e.consume();
+        });
+        source.onDragDone((ref DragEvent e) { done ~= e.transferMode; });
+        private_.onDragDetected((ref MouseEvent e) {
+            private_.startDragAndDrop(TransferMode.move); // nothing on it: the app's alone
+            e.consume();
+        });
+        zone.onDragOver((ref DragEvent e) { e.acceptTransferModes(TransferMode.move, TransferMode.copy); e.consume(); })
+            .onDragDropped((ref DragEvent e) {
+                dropped ~= (e.gestureSource is source ? "from the source: " : "from elsewhere: ") ~ e.dragboard.text;
+                e.setDropCompleted(true);
+                e.consume();
+            });
+        root.add(source).add(private_).add(zone);
+        return cast(Widget) root;
+    }, (Driver d) {
+        Bounds s, z, p, w;
+        d.ui({
+            desktop = new FakeDesktop;
+            source.scene.dragOutHost = desktop;
+            s = source.boundsInScene;
+            z = zone.boundsInScene;
+            p = private_.boundsInScene;
+            w = root.boundsInScene;
+        });
+        // Out of the window: handed out
+        d.press(s.centreX, s.centreY);
+        d.move(s.centreX + 10, s.centreY);
+        d.ui({ d.expect(source.scene.showingPopups.length, 1, "in the window, its picture follows the pointer"); });
+        d.move(w.maxX + 50, s.centreY);
+        d.ui({
+            d.expect(desktop.started, 1, "out of the window: handed to the desktop");
+            d.check(desktop.offer && desktop.offer.data("text/plain;charset=utf-8") == cast(const(ubyte)[]) "apple"
+                    && desktop.offer.data("UTF8_STRING").length, "what's dragged, in each of its names");
+            d.expect(desktop.modes, [TransferMode.move, TransferMode.copy]);
+            d.check(!desktop.image.empty && desktop.image.hotX == 4 * desktop.image.scale, format!"its picture, the pointer where the source said: %s"(desktop.image.hotX));
+            d.check(desktop.image.pixels[desktop.image.width * (desktop.image.height / 2) + desktop.image.width / 2] >> 24 > 0, "drawn");
+            d.expect(source.scene.showingPopups.length, 0, "and the window's own picture gone");
+        });
+        // The desktop has the pointer now: the release went to it. Dropped on another app, moved
+        d.release(w.maxX + 50, s.centreY);
+        d.ui({ d.check(!done.length, "not over until the desktop says"); desktop.finished(TransferMode.move); });
+        d.settle();
+        d.ui({
+            d.expect(done, [TransferMode.move], "moved, the desktop said");
+            d.check(!source.scene.draggingInApp, "and over");
+        });
+
+        // Out, and brought back over the window: the app's own again
+        d.press(s.centreX, s.centreY);
+        d.move(s.centreX + 10, s.centreY);
+        d.move(w.maxX + 50, s.centreY);
+        d.release(w.maxX + 50, s.centreY);
+        d.ui({ d.expect(desktop.started, 2); });
+        d.dropText(z.centreX, z.centreY, "apple");
+        d.ui({
+            d.expect(dropped, ["from the source: apple"], "dropped back in, as though it had never left");
+            d.expect(done[$ - 1], TransferMode.move, "and the source told");
+            desktop.finished(TransferMode.copy); // the desktop's late word on it
+        });
+        d.settle();
+        d.ui({ d.expect(done.length, 2, "what the desktop says after doesn't count"); });
+
+        // A drag that's the app's alone stays in the window
+        d.press(p.centreX, p.centreY);
+        d.move(p.centreX + 10, p.centreY);
+        d.move(w.maxX + 50, p.centreY);
+        d.ui({
+            d.expect(desktop.started, 2, "nothing on its dragboard: not handed out");
+            d.check(source.scene.draggingInApp, "still the app's");
+        });
+        d.release(w.maxX + 50, p.centreY);
+        d.ui({ d.check(!source.scene.draggingInApp, "let go: over"); });
+    });
+}

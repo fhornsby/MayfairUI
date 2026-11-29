@@ -639,6 +639,11 @@ public:
         // Closing the last window ends the loop here, once that window's had its say (see
         // Window.onCloseRequest), rather than SDL sending a quit as it's asked to close
         SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
+        // A click into a window that isn't focused is a click, as GTK's and Qt's are, rather than
+        // only focusing it -- SDL's default -- which loses the click after anything else had the
+        // keyboard: another window, or a drag out of this one (Weston keeps the keyboard after)
+        version (linux) SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+        version (FreeBSD) SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
 
         // Before stderr is quietened below, so a word about MAYFAIR_RENDERER gets out
         auto candidates = chooseRenderers();
@@ -756,6 +761,16 @@ public:
         burst of events costs one frame instead of one each. While an animation runs, the wait is
         cut short when its next frame is due. False if SDL can't wait any more, to stop.
     */
+    // Whether a drag's been taken out of any window, and the desktop has it
+    private bool draggingOut() {
+        foreach (w; _windows)
+            if (w.backend)
+                if (auto d = w.backend.dragOut())
+                    if (d.active)
+                        return true;
+        return false;
+    }
+
     private bool turn(bool wait) {
         SDL_Event event;
         // Before the wait, which it then shortens by as long as it took
@@ -775,6 +790,10 @@ public:
             gotEvent = SDL_WaitEventTimeout(&event, msUntilNextPulse());
         } else if (repickPending) {
             gotEvent = SDL_PollEvent(&event); // it's for update(), which should run now
+        } else if (draggingOut()) {
+            // A drag out of a window: what the desktop says about it -- brought back over the
+            // window, dropped -- comes on a queue SDL doesn't wait on (see mayfair.dragout)
+            gotEvent = SDL_WaitEventTimeout(&event, 8);
         } else if (FileChooser.waiting()) {
             // The dialog's answer comes over D-Bus, and SDL only reads that when it pumps
             // events: waiting on the window system alone, it'd sit there until the next

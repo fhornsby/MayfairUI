@@ -65,6 +65,8 @@ void write(A...)(Level level, scope const(char)* format, A args) nothrow @nogc {
 bool coloured() nothrow @nogc {
     version (Emscripten)
         return false; // the browser's console shows escape codes as they are
+    else version (Windows)
+        return false; // its console shows them only once asked to
     else {
         __gshared byte answer = -1;
         if (answer < 0) {
@@ -77,5 +79,16 @@ bool coloured() nothrow @nogc {
     }
 }
 
-extern (C) void flockfile(FILE*) nothrow @nogc;
-extern (C) void funlockfile(FILE*) nothrow @nogc;
+version (Windows)
+{
+    // The C runtime's names for them
+    extern (C) void _lock_file(FILE*) nothrow @nogc;
+    extern (C) void _unlock_file(FILE*) nothrow @nogc;
+    alias flockfile = _lock_file;
+    alias funlockfile = _unlock_file;
+}
+else
+{
+    extern (C) void flockfile(FILE*) nothrow @nogc;
+    extern (C) void funlockfile(FILE*) nothrow @nogc;
+}

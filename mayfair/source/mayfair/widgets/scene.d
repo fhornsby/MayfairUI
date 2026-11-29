@@ -17,6 +17,8 @@ import mayfair.widgets.layouts : Alignment;
 import mayfair.animation;
 import core.time : MonoTime;
 import mayfair.widgets.region : CornerRadii;
+import mayfair.clipboard : Offer;
+import mayfair.dragout : DragImage;
 
 /// A rectangle with rounded corners, for working out a blur region.
 private struct RoundedArea
@@ -686,7 +688,8 @@ package(mayfair):
         pointAt(x, y);
         if (dragSource)
         {
-            dragOverInApp();
+            if (!draggedOut)
+                dragOverInApp();
             return;
         }
         hoverOver(pickAt(x, y));
@@ -744,7 +747,7 @@ package(mayfair):
         pointAt(x, y);
         if (button == MouseButton.primary)
             detectPending = false;
-        if (dragSource && button == MouseButton.primary)
+        if (dragSource && button == MouseButton.primary && !draggedOut)
             droppedInApp();
         hoverOver(pickAt(x, y));
         if (!grabbed)
@@ -857,7 +860,15 @@ package(mayfair):
     void dragMoved(float x, float y)
     {
         if (dragSource)
+        {
+            // The app's own, handed out and brought back over the window: the app's again
+            if (draggedOut)
+            {
+                pointAt(x, y);
+                dragOverInApp();
+            }
             return;
+        }
         if (!dropping)
             dragBegan(); // a platform that says nothing as a drag comes in
         pointAt(x, y);
@@ -872,6 +883,11 @@ package(mayfair):
     /// ditto
     void dragFile(float x, float y, string path)
     {
+        if (draggedOut)
+        {
+            dropArrived = true;
+            return;
+        }
         if (!dropping)
             dragBegan();
         dropping.dropFile(path);
@@ -881,6 +897,11 @@ package(mayfair):
     /// ditto
     void dragText(float x, float y, string text)
     {
+        if (draggedOut)
+        {
+            dropArrived = true;
+            return;
+        }
         if (!dropping)
             dragBegan();
         // SDL sends text a line at a time, the line breaks gone: they're put back between them
@@ -892,7 +913,19 @@ package(mayfair):
     void dragEnded()
     {
         if (dragSource)
+        {
+            // Handed out and brought back: dropped here, if anything was, as though it had
+            // never left; or taken away again, out of the window
+            if (draggedOut)
+            {
+                if (dropArrived)
+                    droppedInApp();
+                else
+                    dragHoverOver(null);
+                dropArrived = false;
+            }
             return;
+        }
         auto board = dropping;
         dropping = null;
         if (board && (board._dropFiles.length || board._dropText !is null))
@@ -918,7 +951,11 @@ package(mayfair):
     void dragAbandoned()
     {
         if (dragSource)
+        {
+            if (draggedOut)
+                dragHoverOver(null);
             return;
+        }
         dropping = null;
         dragHoverOver(null);
     }
@@ -964,6 +1001,8 @@ package(mayfair):
 
     void dragOverInApp()
     {
+        if (!draggedOut && outsideWindow() && handOut())
+            return;
         if (dragView)
             dragView.moveTo(pointerX - dropping._viewX, pointerY - dropping._viewY);
         dragHoverOver(pickAt(pointerX, pointerY));
@@ -999,6 +1038,15 @@ package(mayfair):
     void endInApp(TransferMode done)
     {
         auto source = dragSource, board = dropping;
+        if (draggedOut)
+        {
+            // The press it started from ended out of the app's sight, wherever it was let go
+            draggedOut = dropArrived = false;
+            grabbed = null;
+            buttonsDown = 0;
+            detectPending = false;
+        }
+        dragGeneration++;
         if (dragView)
         {
             dragView.hide();
@@ -1014,6 +1062,70 @@ package(mayfair):
         if (source && source.scene is this)
             bubble(source, event);
         hoverOver(pickAt(pointerX, pointerY));
+    }
+
+    // Whether the pointer's off the window's content: past its edge, or on the shadow round it
+    bool outsideWindow() const nothrow @nogc
+    {
+        const m = frameMargin;
+        return pointerX < m || pointerY < m || pointerX >= m + contentWidth || pointerY >= m + contentHeight;
+    }
+
+    /*
+        Taken out of the window: handed to the desktop, if there's a way to, and what's dragged is
+        in a format there's any point offering -- a drag with nothing on its dragboard is only for
+        the app, as a tab's is. Its picture goes with it, drawn as it was in the window.
+    */
+    bool handOut()
+    {
+        if (!dragOutHost || !dropping || !dropping._content.formats.length)
+            return false;
+        auto image = drawDragView();
+        const generation = ++dragGeneration;
+        const started = dragOutHost.startDragOut(new Offer(dropping._content), dropping._modes, image, (TransferMode m) {
+            if (generation == dragGeneration && draggedOut && dragSource)
+                endInApp(m);
+        });
+        if (!started)
+            return false;
+        draggedOut = true;
+        if (dragView)
+        {
+            dragView.hide();
+            dragView = null;
+        }
+        dragHoverOver(null);
+        return true;
+    }
+
+    /// The picture that follows the pointer, in pixels, as it's drawn: for the desktop to show.
+    DragImage drawDragView()
+    {
+        import std.math : ceil;
+        if (!dragView || !dragView._layer)
+            return DragImage.init;
+        const b = dragView.boundsInScene;
+        const s = paintScale;
+        const w = cast(uint) ceil(b.width * s), h = cast(uint) ceil(b.height * s);
+        if (!w || !h)
+            return DragImage.init;
+        // The pointer where the source asked: the view's kept in the window, which the pointer's left
+        auto image = DragImage(new uint[w * h], w, h, dropping._viewX * s, dropping._viewY * s, s);
+        auto canvas = tvg_swcanvas_create(TVG_ENGINE_OPTION_NONE);
+        if (!canvas)
+            return DragImage.init;
+        scope (exit) tvg_canvas_destroy(canvas); // and what's in it
+        tvg_swcanvas_set_target(canvas, image.pixels.ptr, w, w, h, TVG_COLORSPACE_ARGB8888);
+        // A copy of what's drawn, moved to the canvas's corner and scaled to its pixels
+        auto holder = tvg_scene_new();
+        tvg_scene_add(holder, tvg_paint_duplicate(dragView._layer));
+        auto m = Tvg_Matrix(s, 0, -b.minX * s, 0, s, -b.minY * s, 0, 0, 1);
+        tvg_paint_set_transform(holder, &m);
+        tvg_canvas_add(canvas, holder);
+        tvg_canvas_update(canvas);
+        tvg_canvas_draw(canvas, true);
+        tvg_canvas_sync(canvas);
+        return image;
     }
 
     /// The pointer left the window, so it's over nothing.
@@ -1045,7 +1157,7 @@ package(mayfair):
     void keyPressed(KeyEvent event)
     {
         hideTooltip();
-        if (dragSource && event.code == KeyCode.escape)
+        if (dragSource && !draggedOut && event.code == KeyCode.escape)
         {
             endInApp(TransferMode.none); // Escape: the drag's abandoned, and nothing's dropped
             return;
@@ -1194,6 +1306,9 @@ package(mayfair):
 
     WindowControls windowControls; // what the title bar's buttons ask the window to do, from the App
     PopupWindows popupWindows;     // where menus get windows of their own, from the App: see PopupWindows
+    /// Where a drag can go out of the window: the App's window sets it. Public, for something
+    /// embedding a scene -- or a test -- to take drags out its own way. See DragOutHost.
+    public DragOutHost dragOutHost;
 
     /// How far a popup's window reaches past it on each side, for its shadow, in points.
     static float popupWindowMargin() nothrow @nogc
@@ -1459,6 +1574,9 @@ private:
     bool dragged;        // a drag and drop happened since the press: the release is no click
     Widget dragSource;   // where one started, while it's going on
     DragViewPopup dragView; // what follows the pointer
+    bool draggedOut;     // it's been handed to the desktop, out of the window (see DragOutHost)
+    bool dropArrived;    // handed out, it's been brought back and dropped here: what's dropped came in
+    uint dragGeneration; // counts drags, so what the desktop says late about one that's over is ignored
 
     Widget focusOwner;   // the widget with focus, whether or not the window has it right now
     bool focusShown;     // whether focus got there by keyboard, so should be drawn
@@ -1895,6 +2013,19 @@ interface PopupWindow
 
     /// Hides it, to be taken again for another popup.
     void giveBack() nothrow @nogc;
+}
+
+/*
+    Where a drag and drop in the app can be taken out of its window, to another app or the
+    desktop: the App's Window is one, through its backend's DragOut (see mayfair.dragout).
+*/
+interface DragOutHost
+{
+    /*
+        Hands the drag going on to the desktop: what's dragged, what a drop may do with it, and
+        its picture. `finished` hears, on the UI thread, what the drop did. False if it can't.
+    */
+    bool startDragOut(Offer offer, const(TransferMode)[] modes, DragImage image, void delegate(TransferMode) finished);
 }
 
 /// What a window can be asked to do by the title bar Mayfair draws for it. The App is one.

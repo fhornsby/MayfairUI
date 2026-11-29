@@ -3,6 +3,7 @@ module mayfair.windowing.backend;
 import core.stdc.string : strcmp;
 import sdl;
 import mayfair.widgets.scene : Scene;
+import mayfair.dragout : DragOut;
 
 /*
     What a window needs from the desktop that SDL doesn't give it. SDL3 makes windows, reads input,
@@ -60,6 +61,10 @@ nothrow @nogc:
 */
 interface WindowBackend
 {
+    /// What takes a drag out of the window to another app, here, or null if nothing can: see
+    /// mayfair.dragout.
+    DragOut dragOut() nothrow;
+
 nothrow @nogc:
     /// Starts on SDL's `window`; `ownFrame` says whether Mayfair draws its frame.
     void open(SDL_Window* window, bool ownFrame);
@@ -157,6 +162,26 @@ nothrow @nogc:
 /// ditto
 final class SdlWindow : WindowBackend
 {
+    // Windows' and macOS's own; X11 has none yet
+    DragOut dragOut() nothrow
+    {
+        version (Windows)
+        {
+            import mayfair.windowing.windows.dragout : OleDragOut;
+            if (!drags)
+                drags = new OleDragOut;
+        }
+        else version (OSX)
+        {
+            import mayfair.windowing.macos.dragout : CocoaDragOut;
+            if (!drags)
+                drags = new CocoaDragOut;
+        }
+        return drags;
+    }
+
+    private DragOut drags;
+
 nothrow @nogc:
     void open(SDL_Window*, bool) {}
     void close() {}

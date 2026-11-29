@@ -87,6 +87,7 @@ void main(string[] args)
     tests.notifications.desktopNotifications();
     tests.dragdrop.dropping();
     tests.dragdrop.inApp();
+    tests.dragdrop.out_();
     tests.clipboard.formats();
     tests.lists.listViews();
     tests.lists.tableViews();

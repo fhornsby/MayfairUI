@@ -8,6 +8,8 @@ import mayfair.windowing.backend;
 import mayfair.windowing.wayland.blur : BackgroundBlur;
 import mayfair.windowing.wayland.decorations : compositorDecorates;
 import mayfair.windowing.wayland.toplevel : TileWatcher, WindowMover;
+import mayfair.windowing.wayland.dragout : WaylandDragOut;
+import mayfair.dragout : DragOut;
 
 /*
     The Wayland backend: Linux's desktops, and the BSDs'. What SDL keeps to itself or doesn't do
@@ -64,6 +66,14 @@ private:
 /// A window's part: see WindowBackend.
 final class WaylandWindow : WindowBackend
 {
+    /// Drags taken out of the window, on the window's seat: see mayfair.windowing.wayland.dragout.
+    DragOut dragOut() nothrow
+    {
+        if (!drags && mover.available && mover.dataDeviceManager)
+            drags = new WaylandDragOut(&mover);
+        return drags;
+    }
+
 nothrow @nogc:
     void open(SDL_Window* window, bool ownFrame)
     {
@@ -137,6 +147,7 @@ private:
     TileWatcher tiles;   // whether the window's snapped to an edge, for its frame to go flat
     WindowMover mover;   // what scrolls are from; and moves the window by Mayfair's title bar, once a press turns into a drag
     BackgroundBlur blur; // the compositor's blur behind widgets with backdrop-blur
+    WaylandDragOut drags; // dragging out, once a drag first leaves the window
 
     /*
         Watches whether the window's tiled, while Mayfair draws its frame, once it has an
@@ -168,6 +179,8 @@ private:
 */
 void keepLibdecorPluginsAway(bool away) nothrow @nogc
 {
+  version (Posix)
+  {
     import core.stdc.stdlib : getenv;
     import core.sys.posix.stdlib : setenv, unsetenv;
     import core.stdc.string : strlen;
@@ -185,6 +198,7 @@ void keepLibdecorPluginsAway(bool away) nothrow @nogc
     } else {
         unsetenv("LIBDECOR_PLUGIN_DIR");
     }
+  }
 }
 
 /*
@@ -194,6 +208,8 @@ void keepLibdecorPluginsAway(bool away) nothrow @nogc
 */
 void quietStderr(bool quiet) nothrow @nogc
 {
+  version (Posix)
+  {
     import core.sys.posix.fcntl : open, O_WRONLY;
     import core.sys.posix.unistd : close, dup, dup2;
     __gshared int saved = -1;
@@ -210,4 +226,5 @@ void quietStderr(bool quiet) nothrow @nogc
         close(saved);
         saved = -1;
     }
+  }
 }

@@ -384,9 +384,12 @@ immutable string[] textTypes = ["text/plain;charset=utf-8", "text/plain", "UTF8_
 
 immutable DataFormat[] imageFormats = [DataFormat.png, DataFormat.jpeg, DataFormat.webp, DataFormat.svg];
 
-// What's offered to SDL for one ClipboardContent: its formats, plus the other names plain text
-// and files go by, and what each of those is
-final class Offer
+/*
+    What's offered to other apps for one ClipboardContent -- on the clipboard, or dragged out (see
+    mayfair.dragout): its formats, plus the other names plain text and files go by, and what each
+    of those is. For a DragOut, to give the desktop: `types`, and each one's `bytes`.
+*/
+public final class Offer
 {
     ClipboardContent content;
     string[] types;
