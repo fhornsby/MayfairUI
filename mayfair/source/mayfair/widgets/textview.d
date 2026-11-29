@@ -11,7 +11,16 @@ module mayfair.widgets.textview;
 
     It's made for big files: only the lines near what's in view are shaped and drawn, in blocks of
     lines that stay drawn as it scrolls, so a file of a hundred thousand lines scrolls as one of a
-    hundred does. Lines don't wrap: long ones scroll sideways.
+    hundred does.
+
+    Long lines scroll sideways, as code's are read; with wrapText they wrap at the view's width
+    instead, as prose wants. They break where Unicode says a line may (UAX #14, as a Label's do),
+    a word too long for a row between its characters, and each row after a line's first is
+    indented as the line is, so wrapped code stays readable. Up and Down move a row at a time. A
+    big file stays quick wrapped too: how many rows a line takes is worked out exactly for the
+    lines near the view, as they're shaped to be drawn, and estimated from its length for the
+    rest, so a scroll bar's length can change a little as the file's read; what's in view stays
+    where it is when it does.
 
     The keys are a code editor's: the arrows, Home (to the line's first non-blank, then its start)
     and End, Page Up and Down, with Ctrl a word or the whole text, with Shift selecting; Backspace
@@ -41,6 +50,7 @@ import mayfair.layout;
 import mayfair.properties;
 import mayfair.renderers.thorvg;
 import mayfair.text;
+import mayfair.text.linebreak : init_linebreak, set_linebreaks_utf8, LINEBREAK_ALLOWBREAK;
 import mayfair.theme;
 import mayfair.widgets.input;
 import mayfair.widgets.menu;
@@ -128,6 +138,10 @@ public:
     mixin(declareStyleableProperty!(Colour, "matchFill", "match-colour", "Colour(255, 200, 0, 110)", q{ refresh(); }));
     /// Line spacing, as a multiple of the font's.
     mixin(declareStyleableProperty!(float, "lineSpacing", "line-spacing", "1.25", q{ relayoutText(); }));
+
+    /// Whether long lines wrap at the view's width, rather than scrolling sideways. Off, as code's
+    /// read; on for prose. JavaFX TextArea's wrapText. In a stylesheet, wrap-text.
+    mixin(declareStyleableProperty!(bool, "wrapText", "wrap-text", "false", q{ wrapChanged(); }));
 
     // The caret and the selection
 
@@ -264,13 +278,16 @@ public:
         at = _buffer.clamp(at);
         const vp = pane.viewportBounds;
         const lh = lineHeight;
-        const y = padTop + at.line * lh, x = padLeft + xAt(at);
+        float x, y;
+        where(at, x, y);
         float sx = vp.minX, sy = vp.minY;
         if (y < vp.minY)
             sy = y - lh;
         else if (y + lh > vp.maxY)
             sy = y + 2 * lh - vp.height;
-        if (x < vp.minX + 20)
+        if (wrapping)
+            sx = 0;
+        else if (x < vp.minX + 20)
             sx = x - vp.width / 3;
         else if (x > vp.maxX - 20)
             sx = x - vp.width * 2 / 3;
@@ -288,7 +305,10 @@ public:
     {
         at = _buffer.clamp(at);
         const b = content.boundsInScene, vp = pane.viewportBounds;
-        const x = b.minX + padLeft + xAt(at), y = b.minY + padTop + at.line * lineHeight;
+        float x, y;
+        where(at, x, y);
+        x += b.minX;
+        y += b.minY;
         // boundsInScene is the content's as it's drawn: scrolled already
         return Bounds(x, y, max(1f, charWidth), lineHeight);
     }
@@ -453,6 +473,287 @@ private:
         Colour colour;
     }
 
+    /*
+        Wrapping: how many rows each line takes -- exactly, for the lines near the view, which are
+        shaped and wrapped to be drawn; estimated from their length for the rest -- and the running
+        total, for where each line starts. Only while wrapText is on, and the view's been laid out.
+    */
+    int[] rows;
+    bool[] rowsExact;
+    int[] rowsBefore;          // rows.length + 1 of them: the rows before each line, and all of them
+    bool rowsStale = true;     // rowsBefore to be worked out again
+    float wrapWidth = 0;       // what they're wrapped at: the view's width, less its padding
+    enum float padRight = 8;
+
+    /// Whether lines are being wrapped: wrapText on, and a width known to wrap them at.
+    bool wrapping() const nothrow @nogc { return _wrapText && wrapWidth > 0; }
+
+    void wrapChanged()
+    {
+        if (!pane)
+            return;
+        pane.setFitToWidth(_wrapText);
+        rows = null;
+        rowsExact = null;
+        rowsBefore = null;
+        wrapWidth = 0;
+        foreach (ref s; shaped)
+            s.wrappedAt = -1;
+        content.dropBlocks();
+        content.remeasure();
+        gutterChanged();
+        refresh();
+    }
+
+    /// Wraps at `w` points from now: each line's rows estimated again, if that's a change.
+    void setWrapWidth(float w)
+    {
+        if (w == wrapWidth)
+            return;
+        wrapWidth = w;
+        estimateAll();
+    }
+
+    void estimateAll()
+    {
+        const n = _buffer.lineCount;
+        rows.length = n;
+        rowsExact.length = n;
+        foreach (l; 0 .. n)
+        {
+            rows[l] = estimateRows(l);
+            rowsExact[l] = false;
+        }
+        rowsStale = true;
+    }
+
+    /// How many rows line `l` takes, guessed from how many characters wide it is.
+    int estimateRows(int l)
+    {
+        size_t cols;
+        foreach (char c; _buffer.line(l))
+        {
+            if (c == '\t')
+                cols += _tabWidth - cols % (_tabWidth > 0 ? _tabWidth : 1);
+            else if ((c & 0xC0) != 0x80) // not a UTF-8 continuation byte
+                cols++;
+        }
+        const w = cols * charWidth;
+        return w <= wrapWidth ? 1 : cast(int) ceil(w / wrapWidth);
+    }
+
+    /// Line `l`'s rows, exactly: shaped and wrapped. Whether that's a change from what was thought.
+    bool exactRows(int l)
+    {
+        if (!wrapping)
+            return false;
+        if (rows.length != _buffer.lineCount)
+            estimateAll();
+        auto s = &shapedLine(l);
+        wrapLine(*s, _buffer.line(l));
+        rowsExact[l] = true;
+        if (rows[l] == s.rows)
+            return false;
+        rows[l] = s.rows;
+        rowsStale = true;
+        return true;
+    }
+
+    /// The running total of rows, up to date.
+    void syncRows()
+    {
+        if (!wrapping)
+            return;
+        if (rows.length != _buffer.lineCount)
+            estimateAll();
+        if (!rowsStale && rowsBefore.length == rows.length + 1)
+            return;
+        rowsBefore.length = rows.length + 1;
+        rowsBefore[0] = 0;
+        foreach (i, r; rows)
+            rowsBefore[i + 1] = rowsBefore[i] + r;
+        rowsStale = false;
+    }
+
+    /*
+        Where line `l` starts, down the content, and which line `y` is in: from the rows as last
+        totalled, for paint() to ask without allocating. The rest ask lineTop and lineAtY, which
+        total them first.
+    */
+    float topOf(int l) const nothrow @nogc
+    {
+        if (wrapping && l >= 0 && l < rowsBefore.length)
+            return padTop + rowsBefore[l] * lineH;
+        return padTop + l * lineH;
+    }
+
+    /// ditto
+    int lineAt(float y) const nothrow @nogc
+    {
+        const row = cast(int) floor((y - padTop) / lineH);
+        if (!wrapping || rowsBefore.length < 2)
+            return row < 0 ? 0 : row;
+        const n = cast(int) rowsBefore.length - 1;
+        if (row <= 0)
+            return 0;
+        int lo = 0, hi = n - 1;
+        while (lo < hi)
+        {
+            const mid = (lo + hi + 1) / 2;
+            if (rowsBefore[mid] <= row)
+                lo = mid;
+            else
+                hi = mid - 1;
+        }
+        return lo;
+    }
+
+    /// ditto
+    float lineTop(int l) { syncRows(); return topOf(l); }
+
+    /// ditto, clamped to the lines there are
+    int lineAtY(float y) { syncRows(); return min(lineAt(y), _buffer.lineCount - 1); }
+
+    /// How many rows there are in all.
+    int totalRows()
+    {
+        syncRows();
+        return wrapping && rowsBefore.length ? rowsBefore[$ - 1] : _buffer.lineCount;
+    }
+
+    /// How many rows line `l` takes.
+    int rowsOf(int l) const nothrow @nogc { return wrapping && l >= 0 && l < rows.length ? rows[l] : 1; }
+
+    /*
+        Wraps line `s` -- `text`, shaped -- at the wrap width, unless it's wrapped at it already: as
+        many rows as it takes, each as much as fits, broken at the last place it may break that
+        does, or, for a word too long for a row on its own, between characters. Spaces at a row's
+        end don't count towards its width. Rows after the first are indented as the line is, up to
+        half the width.
+    */
+    void wrapLine(ref ShapedLine s, string text)
+    {
+        if (s.wrappedAt == wrapWidth)
+            return;
+        s.wrappedAt = wrapWidth;
+        s.rowStarts = null;
+        size_t lead;
+        while (lead < text.length && (text[lead] == ' ' || text[lead] == '\t'))
+            lead++;
+        s.indent = lead < text.length && s.xs[lead] == s.xs[lead] ? min(s.xs[lead], wrapWidth / 2) : 0;
+        float width(size_t a, size_t b) { return s.xs[b] - s.xs[a]; }
+        size_t trimmed(size_t a, size_t b)
+        {
+            while (b > a && (text[b - 1] == ' ' || text[b - 1] == '\t'))
+                b--;
+            return b;
+        }
+        size_t at = 0;
+        while (true)
+        {
+            const room = s.rowStarts.length ? wrapWidth - s.indent : wrapWidth;
+            if (width(at, trimmed(at, text.length)) <= room)
+                break;
+            size_t best;
+            foreach (b; s.breaks)
+            {
+                if (b <= at)
+                    continue;
+                if (width(at, trimmed(at, b)) > room)
+                    break;
+                best = b;
+            }
+            if (!best)
+            {
+                // Not a word fits: as many characters as do, and at least one
+                size_t fits = at;
+                foreach (i; at + 1 .. text.length + 1)
+                {
+                    if (s.xs[i] != s.xs[i])
+                        continue;
+                    if (width(at, i) > room)
+                        break;
+                    fits = i;
+                }
+                if (fits == at)
+                    foreach (i; at + 1 .. text.length + 1)
+                        if (s.xs[i] == s.xs[i])
+                        {
+                            fits = i;
+                            break;
+                        }
+                best = fits;
+            }
+            if (best <= at || best >= text.length)
+                break;
+            s.rowStarts ~= best;
+            at = best;
+        }
+    }
+
+    /*
+        Where `at` is drawn, in the content's points: the caret's left, and the top of its row. A
+        place where a row starts is drawn at that row's start, not the end of the one before.
+    */
+    void where(TextPosition at, out float x, out float top)
+    {
+        at = _buffer.clamp(at);
+        if (wrapping)
+            exactRows(at.line);
+        auto s = &shapedLine(at.line);
+        const c = min(at.column, s.xs.length - 1);
+        if (wrapping)
+        {
+            wrapLine(*s, _buffer.line(at.line));
+            x = padLeft + s.rowX(c);
+            top = lineTop(at.line) + s.rowOf(c) * lineH;
+        }
+        else
+        {
+            const v = s.xs[c];
+            x = padLeft + (v == v ? v : 0);
+            top = padTop + at.line * lineH;
+        }
+    }
+
+    /*
+        Calls `f` with each row's part of bytes `from` to `to` of line `l`: its left and right,
+        and the row's top, in the content's points. One part, unwrapped; for an empty stretch, the
+        row it's on.
+    */
+    void segments(int l, size_t from, size_t to, scope void delegate(float left, float right, float top) f)
+    {
+        if (wrapping)
+            exactRows(l);
+        auto s = &shapedLine(l);
+        from = min(from, s.xs.length - 1);
+        to = min(to, s.xs.length - 1);
+        float rawX(size_t c) { const v = s.xs[c]; return v == v ? v : 0; }
+        if (!wrapping)
+        {
+            f(padLeft + rawX(from), padLeft + rawX(to), padTop + l * lineH);
+            return;
+        }
+        wrapLine(*s, _buffer.line(l));
+        const top = lineTop(l);
+        if (from == to)
+        {
+            const r = s.rowOf(from);
+            const x = padLeft + s.rowX(from);
+            f(x, x, top + r * lineH);
+            return;
+        }
+        foreach (r; 0 .. s.rows)
+        {
+            const rs = s.rowStart(r), re = s.rowEnd(r);
+            const a = max(from, rs), b = min(to, re);
+            if (a >= b)
+                continue;
+            const shift = r == 0 ? 0 : s.indent - rawX(rs);
+            f(padLeft + shift + rawX(a), padLeft + shift + rawX(b), top + r * lineH);
+        }
+    }
+
     void bufferChanged()
     {
         if (watching)
@@ -488,6 +789,24 @@ private:
     void edited(ref const BufferChange c)
     {
         widestStale = true;
+        if (rows.length)
+        {
+            // The lines it changed, estimated again: the rest keep theirs
+            const a = c.start.line, oldB = c.oldEnd.line, newB = c.newEnd.line;
+            if (rows.length == _buffer.lineCount - c.linesAdded && oldB < rows.length)
+            {
+                int[] mid;
+                bool[] none;
+                foreach (l; a .. newB + 1)
+                    mid ~= estimateRows(l);
+                none.length = mid.length;
+                rows = rows[0 .. a] ~ mid ~ rows[oldB + 1 .. $];
+                rowsExact = rowsExact[0 .. a] ~ none ~ rowsExact[oldB + 1 .. $];
+            }
+            else
+                rows = null;
+            rowsStale = true;
+        }
         content.linesChanged(c.start.line);
         if (_query.length)
             markMatches();
@@ -497,6 +816,9 @@ private:
 
     void tagsChanged(int from, int to)
     {
+        // Bold or italic can change how wide a line is, and so how it wraps
+        foreach (l; max(0, from) .. min(to + 1, cast(int) rowsExact.length))
+            rowsExact[l] = false;
         content.tagsChanged(from, to);
     }
 
@@ -678,6 +1000,16 @@ private:
         }
         s.xs[text.length] = pen;
         s.width = pen;
+        // Where a row may start, if it wraps: libunibreak's (UAX #14), as a Label's
+        if (text.length > 1)
+        {
+            auto brks = new char[text.length];
+            init_linebreak();
+            set_linebreaks_utf8(cast(const(ubyte)*) text.ptr, text.length, "en", brks.ptr);
+            foreach (i; 0 .. text.length - 1)
+                if (brks[i] == LINEBREAK_ALLOWBREAK)
+                    s.breaks ~= i + 1;
+        }
         // Places inside a cluster -- a ligature's, a combining sequence's -- spread evenly across it
         size_t last = 0;
         for (size_t i = 1; i <= text.length; i++)
@@ -721,25 +1053,51 @@ private:
     /// The place nearest `x`, `y` in the content.
     TextPosition positionAt(float x, float y)
     {
-        int line = cast(int) floor((y - padTop) / lineH);
-        if (line < 0)
+        if (y < padTop)
             return TextPosition(0, 0);
-        if (line >= _buffer.lineCount)
-            return _buffer.endPosition;
+        int line;
+        size_t from, to;
+        int row;
+        if (wrapping)
+        {
+            line = lineAtY(y);
+            if (y >= padTop + totalRows * lineH)
+                return _buffer.endPosition;
+            exactRows(line);
+            row = cast(int) floor((y - lineTop(line)) / lineH);
+        }
+        else
+        {
+            line = cast(int) floor((y - padTop) / lineH);
+            if (line >= _buffer.lineCount)
+                return _buffer.endPosition;
+        }
         const text = _buffer.line(line);
         auto s = &shapedLine(line);
-        const px = x - padLeft;
-        size_t best = 0;
-        float bestD = float.max;
-        for (size_t i = 0; i <= text.length; i = i < text.length ? i + strideAt(text, i) : text.length + 1)
+        if (wrapping)
         {
-            const d = s.xs[i] == s.xs[i] ? (s.xs[i] - px) * (s.xs[i] - px) : float.max;
+            wrapLine(*s, text);
+            row = max(0, min(row, s.rows - 1));
+            from = s.rowStart(row);
+            // A row's end is the next one's start, which is drawn there: the row's last place is
+            // the one before, but for the last row's
+            to = row + 1 < s.rows ? s.rowEnd(row) - 1 : text.length;
+        }
+        else
+            to = text.length;
+        const px = x - padLeft;
+        size_t best = from;
+        float bestD = float.max;
+        for (size_t i = from; i <= to; i = i < to ? i + strideAt(text, i) : to + 1)
+        {
+            const v = wrapping ? s.rowX(i) : s.xs[i];
+            const d = s.xs[i] == s.xs[i] ? (v - px) * (v - px) : float.max;
             if (d < bestD)
             {
                 bestD = d;
                 best = i;
             }
-            if (i == text.length)
+            if (i >= to)
                 break;
         }
         return TextPosition(line, best);
@@ -856,18 +1214,21 @@ private:
                 return true;
             case KeyCode.up, KeyCode.down, KeyCode.pageUp, KeyCode.pageDown:
             {
+                // By rows: a line's, when it's wrapped, or lines
+                float cx, top;
+                where(at, cx, top);
                 if (goalX != goalX)
-                    goalX = xAt(at);
+                    goalX = cx - padLeft;
                 const page = max(1, cast(int) (pane.viewportBounds.height / lineH) - 1);
                 const by = c == KeyCode.up ? -1 : c == KeyCode.down ? 1 : c == KeyCode.pageUp ? -page : page;
-                const line = at.line + by;
+                const y = top + by * lineH + lineH / 2;
                 TextPosition to;
-                if (line < 0)
+                if (y < padTop)
                     to = TextPosition(0, 0);
-                else if (line >= b.lineCount)
+                else if (y >= padTop + totalRows * lineH)
                     to = b.endPosition;
                 else
-                    to = positionAt(padLeft + goalX, padTop + line * lineH + lineH / 2);
+                    to = positionAt(padLeft + goalX, y);
                 moveTo(to, true);
                 return true;
             }
@@ -1311,7 +1672,44 @@ struct ShapedLine
 {
     PositionedGlyph[] glyphs;
     float width = 0;
-    float[] xs;   // by byte offset: NaN inside a character
+    float[] xs;          // by byte offset: NaN inside a character
+    size_t[] breaks;     // where a row may start, after a space or the like (UAX #14), in order
+
+    // As wrapped at `wrappedAt` points: where each row after the first starts, and how far those
+    // rows are indented -- as far as the line is, so wrapped code lines up
+    float wrappedAt = -1;
+    size_t[] rowStarts;
+    float indent = 0;
+
+    /// How many rows it takes, as wrapped.
+    int rows() const nothrow @nogc { return cast(int) rowStarts.length + 1; }
+
+    /// Where row `r` starts.
+    size_t rowStart(int r) const nothrow @nogc { return r == 0 ? 0 : rowStarts[r - 1]; }
+
+    /// Where row `r` ends: where the next starts, or the line's end.
+    size_t rowEnd(int r) const nothrow @nogc { return r + 1 < rows ? rowStarts[r] : xs.length - 1; }
+
+    /// The row byte `c` is on. One where a row starts is on that row, not the end of the one before.
+    int rowOf(size_t c) const nothrow @nogc
+    {
+        int r;
+        foreach (i, s; rowStarts)
+        {
+            if (s > c)
+                break;
+            r = cast(int) i + 1;
+        }
+        return r;
+    }
+
+    /// How far across its row byte `c` is, from the text's left: its indent, on a row after the first.
+    float rowX(size_t c) const nothrow @nogc
+    {
+        const r = rowOf(c);
+        const x = xs[c] == xs[c] ? xs[c] : 0;
+        return r == 0 ? x : indent + x - xs[rowStart(r)];
+    }
 }
 
 /*
@@ -1379,7 +1777,8 @@ protected:
         text.begin(scene ? scene.pixelScale : 1, behind);
         const vp = view.pane.viewportBounds;
         const lh = view.lineH;
-        const first = cast(int) floor((vp.minY - view.padTop) / lh), last = cast(int) ceil((vp.maxY - view.padTop) / lh);
+        // As the content last worked rows out: it's laid out before the gutter's drawn
+        const first = view.lineAt(vp.minY), last = view.lineAt(vp.maxY);
         const count = view._buffer.lineCount;
         const caretLine = view._caretPosition.line;
         auto c = view._lineNumberFill;
@@ -1387,7 +1786,7 @@ protected:
         const digitW = digitRuns[0].width;
         foreach (l; max(0, first) .. min(count, last + 1))
         {
-            const top = y + view.padTop + l * lh - vp.minY;
+            const top = y + view.topOf(l) - vp.minY;
             if (top + lh < y || top > y + h)
                 continue;
             // Right-aligned, a digit at a time from the right
@@ -1406,7 +1805,7 @@ protected:
             const l = m.mark.position.line;
             if (l < first || l > last)
                 continue;
-            const top = y + view.padTop + l * lh - vp.minY;
+            const top = y + view.topOf(l) - vp.minY;
             tvg_shape_append_circle(marks, x + 7, top + lh / 2, 3, 3, true);
             tvg_shape_set_fill_color(marks, m.colour.tupleof); // the last one's colour, for them all
         }
@@ -1449,6 +1848,9 @@ private final class Content : Widget
     final static class Block
     {
         int first;
+        float top = 0;        // where its first line was, down: wrapped, the rows above can change
+        float wrapWidth = 0;  // what its lines were wrapped at, if they were
+        int[] rows;           // and how many rows each took
         ulong[] ids;          // its lines', as they were drawn
         bool stale;           // their styling changed
         float clipFrom = 0, clipTo = 0; // across, what's drawn of them
@@ -1541,8 +1943,14 @@ protected:
         }
         const lh = view.lineH;
         const count = view._buffer.lineCount;
-        const first = max(0, cast(int) floor((vp.minY - view.padTop) / lh) - 4);
-        const last = min(count - 1, cast(int) ceil((vp.maxY - view.padTop) / lh) + 4);
+        int first, last;
+        if (view._wrapText && vp.width > 0)
+            wrapRows(vp, first, last);
+        else
+        {
+            first = max(0, cast(int) floor((vp.minY - view.padTop) / lh) - 4);
+            last = min(count - 1, cast(int) ceil((vp.maxY - view.padTop) / lh) + 4);
+        }
         const scale = scene ? scene.pixelScale : 1;
 
         // The blocks the view's in, drawn if they're not -- or not as they are now
@@ -1575,8 +1983,17 @@ protected:
                 blocks ~= block;
                 block.stale = true;
             }
-            // Drawn again if its lines changed, the scale did, or the view's gone past what it drew across
-            bool fresh = !block.stale && block.scale == scale && vp.minX >= block.clipFrom && vp.maxX <= block.clipTo;
+            // Drawn again if its lines changed, the scale did, or the view's gone past what it drew
+            // across -- or, wrapped, if they've moved down or are wrapped at another width
+            bool fresh = !block.stale && block.scale == scale && vp.minX >= block.clipFrom && vp.maxX <= block.clipTo
+                && block.top == view.topOf(block.first) && block.wrapWidth == (view.wrapping ? view.wrapWidth : 0);
+            if (fresh && view.wrapping)
+                foreach (l; block.first .. min(count, block.first + blockLines))
+                    if (l < view.rows.length && block.rows.length > l - block.first && block.rows[l - block.first] != view.rows[l])
+                    {
+                        fresh = false;
+                        break;
+                    }
             if (fresh)
                 foreach (k, id; block.ids)
                     if (view._buffer.lineId(block.first + cast(int) k) != id)
@@ -1590,8 +2007,8 @@ protected:
 
         // Its size: as tall as the lines, as wide as the widest, or the view
         view.widest();
-        const h = view.padTop * 2 + count * lh;
-        const w = view.padLeft + (view.widestChars + 4) * view.charWidth;
+        const h = view.padTop * 2 + view.totalRows * lh;
+        const w = view.wrapping ? vp.width : view.padLeft + (view.widestChars + 4) * view.charWidth;
         if (h != contentHeight || w != contentWidth)
         {
             contentHeight = h;
@@ -1623,8 +2040,8 @@ protected:
         // Scrolled to lines it hasn't drawn: draw them
         const vp = view.pane.viewportBounds;
         const lh = view.lineH;
-        const first = cast(int) floor((vp.minY - view.padTop) / lh), last = cast(int) ceil((vp.maxY - view.padTop) / lh);
-        if (first < lastFirst || last > lastLast)
+        const first = view.lineAt(vp.minY), last = view.lineAt(vp.maxY);
+        if (first < lastFirst || last > lastLast || (view._wrapText && vp.width != wrappedFor))
             requestUpdate();
         foreach (b; blocks)
             if (vp.minX < b.clipFrom || vp.maxX > b.clipTo)
@@ -1743,6 +2160,7 @@ private:
     Tvg_Paint under, holder, over, caret;
     TextImage composedText;
     float contentWidth = 0, contentHeight = 0;
+    float wrappedFor = 0;   // the view's width, as the lines were last wrapped for it
     int lastFirst = int.max, lastLast = -1;
     bool selecting;
     int unit;
@@ -1763,6 +2181,50 @@ private:
         hoverTimer.playFromStart();
     }
 
+    /*
+        Wrapping, the lines near the view are wrapped exactly -- the rest are estimated -- and the
+        lines `first` to `last` there are, for the view's width now. When lines above it turn out
+        to take more rows or fewer than estimated, or the width's changed, the view's scrolled to
+        keep the line at its top where it was.
+    */
+    void wrapRows(Bounds vp, out int first, out int last)
+    {
+        auto v = view;
+        const lh = v.lineH;
+        const count = v._buffer.lineCount;
+        v.syncRows();
+        // What's at the view's top, and how far into it
+        const anchor = v.wrapping ? v.lineAt(vp.minY) : cast(int) floor(max(0f, vp.minY - v.padTop) / lh);
+        const into = vp.minY - (v.wrapping ? v.topOf(anchor) : v.padTop + anchor * lh);
+        v.setWrapWidth(max(v.charWidth * 4, vp.width - v.padLeft - v.padRight));
+        wrappedFor = vp.width;
+        v.syncRows();
+        const anchorLine = min(anchor, count - 1);
+        float wanted = vp.minY;
+        foreach (pass; 0 .. 8)
+        {
+            wanted = vp.minY <= 0 ? vp.minY : v.topOf(anchorLine) + min(into, v.rowsOf(anchorLine) * lh - 1);
+            first = max(0, v.lineAt(wanted) - 4);
+            last = min(count - 1, v.lineAt(wanted + vp.height) + 4);
+            // All the blocks that'll be drawn: drawing them wraps them exactly anyway, and the
+            // view's to be kept still as they do
+            bool changed;
+            foreach (l; first / blockLines * blockLines .. min(count, (last / blockLines + 1) * blockLines))
+                if (!v.rowsExact[l])
+                    changed |= v.exactRows(l);
+            v.syncRows();
+            if (!changed)
+                break;
+        }
+        if (abs(wanted - vp.minY) > 0.5f && !v.scrollPending)
+        {
+            v.pendingX = 0;
+            v.pendingY = wanted;
+            v.scrollPending = true;
+            requestUpdate();
+        }
+    }
+
     /// Block `b`'s text, drawn: across what's in view and as much again either side.
     void drawBlock(Block b, Bounds vp, float scale)
     {
@@ -1774,19 +2236,43 @@ private:
         b.clipTo = vp.maxX + vp.width;
         b.scale = scale;
         b.stale = false;
+        const wrapped = v.wrapping;
+        b.top = v.topOf(b.first);
+        b.wrapWidth = wrapped ? v.wrapWidth : 0;
+        b.rows.length = lines;
         b.image.begin(scale, behind);
         b.image.inkColour = v._textFill; // every colour of a highlighted line one weight: the text's
         foreach (k; 0 .. lines)
         {
             const l = b.first + k;
             b.ids[k] = v._buffer.lineId(l);
+            if (wrapped)
+                v.exactRows(l);
             auto s = &v.shapedLine(l);
+            if (wrapped)
+                v.wrapLine(*s, v._buffer.line(l));
+            b.rows[k] = wrapped ? s.rows : 1;
             auto spans = v.styleSpans(l);
-            const baseline = v.padTop + l * v.lineH + v.ascent;
+            const top = v.topOf(l);
+            float baseline = top + v.ascent;
+            float shift = 0;
+            int row = 0;
             foreach (ref g; s.glyphs)
             {
-                const x = v.padLeft + g.x;
-                if (x < b.clipFrom || x > b.clipTo)
+                if (wrapped)
+                {
+                    // Its row: the one its character starts on
+                    const r = s.rowOf(g.cluster);
+                    if (r != row)
+                    {
+                        row = r;
+                        baseline = top + r * v.lineH + v.ascent;
+                        const x0 = s.xs[s.rowStart(r)];
+                        shift = s.indent - (x0 == x0 ? x0 : 0);
+                    }
+                }
+                const x = v.padLeft + g.x + shift;
+                if (!wrapped && (x < b.clipFrom || x > b.clipTo))
                     continue;
                 Colour colour = v._textFill;
                 foreach (ref sp; spans)
@@ -1826,32 +2312,44 @@ private:
             extra ~= s;
         }
         if (v._highlightCurrentLine && !v.hasSelection)
-            box(v._currentLineFill, 0, py + v._caretPosition.line * lh, wide, lh, 0);
+        {
+            // All of the caret's line: every row of it
+            const l = v._caretPosition.line;
+            box(v._currentLineFill, 0, v.topOf(l), wide, v.rowsOf(l) * lh, 0);
+        }
         foreach (l; first .. last + 1)
         {
             foreach (ref sp; v.styleSpans(l))
                 if (sp.tag.hasBackground)
-                {
-                    const a = v.xAt(TextPosition(l, sp.start)), b = v.xAt(TextPosition(l, sp.end));
-                    box(sp.tag.background, px + a, py + l * lh, max(b - a, 2f), lh);
-                }
+                    v.segments(l, sp.start, sp.end, (a, b, top) {
+                        box(sp.tag.background, a, top, max(b - a, 2f), lh);
+                    });
         }
         TextPosition ba, bb;
         if (v.focused && v.bracketPair(ba, bb))
             foreach (p; [ba, bb])
                 if (p.line >= first && p.line <= last)
-                {
-                    const a = v.xAt(p), b = v.xAt(v.next(p));
-                    box(v._bracketFill, px + a, py + p.line * lh, max(b - a, 2f), lh);
-                }
+                    v.segments(p.line, p.column, v.next(p).column, (a, b, top) {
+                        box(v._bracketFill, a, top, max(b - a, 2f), lh);
+                    });
         if (v.hasSelection)
         {
             const s = v.selectionStart, e = v.selectionEnd;
             foreach (l; max(first, s.line) .. min(last, e.line) + 1)
             {
-                const a = l == s.line ? v.xAt(s) : 0;
-                const b = l == e.line ? v.xAt(e) : v.shapedLine(l).width + v.spaceWidth / 2;
-                box(v._highlightFill, px + a, py + l * lh, max(b - a, 2f), lh, 0);
+                const from = l == s.line ? s.column : 0;
+                const to = l == e.line ? e.column : v._buffer.line(l).length;
+                v.segments(l, from, to, (a, b, top) {
+                    // A row the selection goes on from, wrapped: to the view's edge. A line it
+                    // goes on from: a little past its end, for the line break
+                    const r = cast(int) round((top - v.topOf(l)) / lh);
+                    const endRow = !v.wrapping ? 0 : l == e.line ? v.shapedLine(l).rowOf(to) : v.rowsOf(l) - 1;
+                    if (r < endRow)
+                        b = max(b, px + v.wrapWidth);
+                    else if (l != e.line)
+                        b += v.spaceWidth / 2;
+                    box(v._highlightFill, a, top, max(b - a, 2f), lh, 0);
+                });
             }
         }
 
@@ -1864,11 +2362,9 @@ private:
             {
                 if (sp.tag.underline == Underline.none && !sp.tag.strikethrough)
                     continue;
-                const a = px + v.xAt(TextPosition(l, sp.start));
-                float b = px + v.xAt(TextPosition(l, sp.end));
+              v.segments(l, sp.start, sp.end, (a, b, top) {
                 if (b - a < 4)
                     b = a + 4;
-                const top = py + l * lh;
                 const c = sp.tag.underlineColour.a ? sp.tag.underlineColour
                         : sp.tag.hasForeground ? sp.tag.foreground : v._textFill;
                 underlineColour = c;
@@ -1894,12 +2390,14 @@ private:
                     tvg_shape_move_to(over, a, top + v.ascent * 0.65f);
                     tvg_shape_line_to(over, b, top + v.ascent * 0.65f);
                 }
+              });
             }
         tvg_shape_set_stroke_color(over, underlineColour.r, underlineColour.g, underlineColour.b, anyOver ? underlineColour.a : 0);
 
         // The caret, or what an input method's composing there
         const at = v._caretPosition;
-        const cx = px + v.xAt(at), cy = py + at.line * lh;
+        float cx, cy;
+        v.where(at, cx, cy);
         if (v.composed.length)
         {
             auto run = shapeText(v._font, v.composed);

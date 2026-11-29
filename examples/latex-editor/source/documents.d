@@ -27,7 +27,8 @@ final class Document
     {
         this.path = path;
         buffer = new TextBuffer(content);
-        view = new TextView(buffer).showLineNumbers(true).highlightCurrentLine(true);
+        // Wrapped, as prose is, and as Overleaf does: a paragraph's often one long line
+        view = new TextView(buffer).showLineNumbers(true).highlightCurrentLine(true).wrapText(true);
         view.setGrow(1);
         language = languageFor(path);
         highlighter = new SyntaxHighlighter(buffer, language);

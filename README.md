@@ -98,6 +98,9 @@ and adds the toolkit around them.
   - A gutter of line numbers.
   - Auto-indentation and bracket matching.
   - Find and replace.
+  - Soft wrapping (`wrapText`). Lines break between words, as a `Label`'s do, and rows after the
+    first are indented as the line is. Only the lines near the view are wrapped exactly, so a
+    wrapped file of 100,000 lines opens as quickly as an unwrapped one.
   - Moving and commenting out lines.
   - Input methods.
 - **Translation:** an app's strings in `strings.xml`, one entry per language.
@@ -236,8 +239,7 @@ What's still to be done, that I know of:
 - Justified text: `TextAlignment.justify` lines text up on the left for now.
 
 **Text editing**
-- Line wrapping in `TextView`. Lines scroll sideways for now, which the LaTeX editor feels most:
-  its paragraphs are long lines.
+- Home and End by wrapped rows. With `wrapText` on, they go to the line's start and end.
 - More than one caret, and column selections.
 - Right-to-left and mixed-direction lines in `TextView`. They're shaped, but the caret and
   selection only approximate where they should be.

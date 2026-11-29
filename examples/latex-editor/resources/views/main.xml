@@ -18,8 +18,8 @@
         <TabPane id="tabs" grow="1"/>
         <Row styleClass="status-line" spacing="18" alignment="centreLeft">
             <Label id="problemsLabel"/>
-            <Label id="serverLabel"/>
-            <Row grow="1"/>
+            <!-- The one to give way, cut short, when there isn't room for them all -->
+            <Label id="serverLabel" grow="1"/>
             <Label id="positionLabel"/>
             <Label id="mainLabel"/>
         </Row>

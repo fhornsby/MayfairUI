@@ -61,6 +61,9 @@ protected:
         const stretch = _fillHeight && !child.heightHeldToPref;
         child.place(child.widthHeldToPref ? 0 : child.grow, false, stretch,
                     stretch ? YGAlignStretch : YGAlignAuto, fraction(vertical(_alignment)));
+        // Labels squeezed, when there's too little room, rather than their neighbours pushed out
+        if (child.squeezable && !child.widthKeptToPref)
+            YGNodeStyleSetFlexShrink(child.node, 1);
     }
 
 private:

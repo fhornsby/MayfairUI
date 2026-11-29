@@ -80,6 +80,9 @@ public:
         preview.onProblemChosen = (Problem p) { if (p.file.length) open(p.file, p.line); };
         preview.onSourceWanted = (int page, float x, float y) { goToSource(page, x, y); };
         tabs.selectedIndexProperty.addListener((int was, int now) { showStatus(); });
+        // Short enough to keep whole: the server's message is the one cut short (main.xml)
+        foreach (l; [problemsLabel, positionLabel, mainLabel])
+            l.setMinWidth(Widget.usePrefSize);
         // A folder dropped on the window opens as the project; a file opens with its project
         split.setOnDragOver((ref DragEvent e) {
             if (e.dragboard.hasFiles)

@@ -129,6 +129,8 @@ public:
 protected:
     override bool takesChildren() const nothrow @nogc { return false; } // Yoga measures it, as a leaf
 
+    override bool squeezable() const nothrow @nogc { return true; } // wrapped, or cut short
+
     // As big as its text and no bigger, as a JavaFX Labeled is: see Widget.maxWidth
     override float computeMaxWidth() const nothrow @nogc { return usePrefSize; }
     override float computeMaxHeight() const nothrow @nogc { return usePrefSize; }

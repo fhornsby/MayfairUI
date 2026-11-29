@@ -52,3 +52,52 @@ void labels()
         });
     });
 }
+
+/// A wrapping label in a row beside a button, the row narrower than the label's text: the label
+/// wraps to what's left, rather than running on under the button.
+void besideAButton()
+{
+    Row row;
+    Label label;
+    Button button;
+    run("wrapping: a label beside a button", {
+        auto root = new Column().fillWidth(false).padding(10);
+        row = new Row().spacing(8).prefWidth(300);
+        label = new Label(text).wrapText(true);
+        button = new Button("Something");
+        row.add(label).add(button);
+        root.add(row);
+        return cast(Widget) root;
+    }, (Driver d) {
+        d.ui({
+            const l = label.boundsInScene, b = button.boundsInScene, r = row.boundsInScene;
+            d.check(l.maxX <= b.minX, format!"the label stops short of the button: %s, the button at %s"(l, b));
+            d.check(b.maxX <= r.maxX + 0.5f, format!"the button in the row: %s in %s"(b, r));
+            d.check(l.height > label.font.lineHeight * 1.5f, format!"the label wrapped: %s tall"(l.height));
+            d.check(b.width >= 60, format!"the button not squeezed: %s"(b.width));
+        });
+    });
+}
+
+/// A label that doesn't wrap, in a row too narrow for it and the label after it: cut short, and
+/// the one after it still in the row -- a status line with a long message.
+void cutShortInARow()
+{
+    Row row;
+    Label message, position;
+    run("wrapping: a label cut short in a row", {
+        auto root = new Column().fillWidth(false).padding(10);
+        row = new Row().spacing(18).prefWidth(300);
+        message = new Label("No language server: install one for completions and checking");
+        position = new Label("Ln 1, Col 1");
+        row.add(message).add(new Row().grow(1)).add(position);
+        root.add(row);
+        return cast(Widget) root;
+    }, (Driver d) {
+        d.ui({
+            const m = message.boundsInScene, p = position.boundsInScene, r = row.boundsInScene;
+            d.check(p.maxX <= r.maxX + 0.5f, format!"the position in the row: %s in %s"(p, r));
+            d.check(m.maxX <= p.minX, format!"the message short of it: %s, the position at %s"(m, p));
+        });
+    });
+}

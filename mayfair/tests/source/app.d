@@ -50,6 +50,8 @@ void main(string[] args)
     tests.styling.transitions();
     tests.styling.colourSchemes();
     tests.wrapping.labels();
+    tests.wrapping.besideAButton();
+    tests.wrapping.cutShortInARow();
     tests.toggles.checkBoxes();
     tests.toggles.radioGroup();
     tests.toggles.toggleButtons();
@@ -95,6 +97,8 @@ void main(string[] args)
     tests.textview.pointer();
     tests.textview.finding();
     tests.textview.bigFile();
+    tests.textview.wrapping();
+    tests.textview.bigWrapped();
     tests.windows.secondWindow();
     tests.windows.modalWindow();
     tests.windows.minimumSize();

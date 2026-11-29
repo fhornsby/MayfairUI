@@ -866,6 +866,14 @@ protected:
     }
 
     /*
+        Whether this widget still shows itself made narrower than it would like: a label does,
+        wrapping its text to more lines or cutting it short with an ellipsis. A row with too little
+        room for everything in it squeezes these, as JavaFX's HBox shrinks a label towards its min,
+        rather than pushing what's beside them on past its end.
+    */
+    bool squeezable() const nothrow @nogc { return false; }
+
+    /*
         Another shape for this widget to draw with, for when one isn't enough: text in one colour
         over a background in another, or something clipped separately. Call it from mounted(); it
         goes in draw order after the widget's own shape and any added before it, and before its
@@ -1088,6 +1096,9 @@ package:
     {
         return (_maxHeight == _maxHeight ? _maxHeight : computeMaxHeight()) == usePrefSize;
     }
+
+    /// Whether the widget's min across is its preferred size: never to be squeezed narrower.
+    final bool widthKeptToPref() const nothrow @nogc { return _minWidth == usePrefSize; }
 
     /*
         Places this widget in its parent's layout, for placeChild(): growing by `grow` along the

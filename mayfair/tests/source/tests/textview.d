@@ -179,3 +179,136 @@ void bigFile()
         d.check(took < 3000.msecs, format!"typing at the end of 100,000 lines, quickly: %s"(took));
     });
 }
+
+/// Wrapping: long lines in rows at the view's width, broken between words, indented as the line
+/// is; Up and Down by rows; a click on a row after the first; the view no wider than it is.
+void wrapping()
+{
+    TextView view;
+    TextBuffer buffer;
+    enum long_ = "    the quick brown fox jumps over the lazy dog and keeps on running far past the end of the view";
+    run("text view: wrapping", {
+        buffer = new TextBuffer("short\n" ~ long_ ~ "\nlast");
+        view = new TextView(buffer).wrapText(true).showLineNumbers(true).prefSize(300, 300);
+        return cast(Widget) new Column().fillWidth(false).add(view);
+    }, (Driver d) {
+        d.ui({ view.requestFocus(); view.placeCaret(TextPosition(1, 4)); });
+        d.settle();
+        Bounds first, second, last, start, b;
+        d.ui({
+            b = view.boundsInScene;
+            first = view.rectInScene(TextPosition(1, 4));
+            start = view.rectInScene(TextPosition(0, 0));
+            last = view.rectInScene(TextPosition(2, 0));
+            second = view.rectInScene(TextPosition(1, long_.length));
+            const lh = view.lineHeight;
+            d.check(last.minY - first.minY >= 3 * lh - 0.5f, format!"the long line in rows: from %s to %s"(first.minY, last.minY));
+            d.check(second.maxX <= b.maxX, format!"its end in the view across: %s in %s"(second, b));
+            // Every place on the line within the view, across
+            foreach (c; 0 .. long_.length + 1)
+            {
+                const r = view.rectInScene(TextPosition(1, c));
+                if (r.minX > b.maxX - 4)
+                {
+                    d.fail(format!"column %s past the view's edge: %s"(c, r));
+                    break;
+                }
+            }
+            // Rows after the first indented as the line is
+            d.check(second.minX >= first.minX - 1, format!"a later row indented as the line: %s, the line's at %s"(second.minX, first.minX));
+        });
+        // Down: a row at a time, through the long line, then on to the next
+        float y = first.minY;
+        int rows;
+        foreach (i; 0 .. 10)
+        {
+            d.key(SDL_Keycode.SDLK_DOWN);
+            TextPosition at;
+            Bounds r;
+            d.ui({ at = view.caretPosition; r = view.rectInScene(at); });
+            if (at.line != 1)
+            {
+                d.expect(at.line, 2, "past the long line's rows, the next line");
+                break;
+            }
+            d.check(r.minY > y, format!"Down: a row down, %s after %s"(r.minY, y));
+            y = r.minY;
+            rows++;
+        }
+        d.check(rows >= 2, format!"Down took %s rows to cross the long line"(rows));
+        d.key(SDL_Keycode.SDLK_UP);
+        d.ui({ d.expect(view.caretPosition.line, 1, "Up: back onto the long line's last row"); });
+
+        // A click on the long line's second row: a place on it, not the first's
+        Bounds row1;
+        d.ui({ row1 = view.rectInScene(TextPosition(1, 4)); });
+        float h;
+        d.ui({ h = view.lineHeight; });
+        d.click(row1.minX + 20, row1.centreY + h);
+        d.ui({
+            const at = view.caretPosition;
+            d.expect(at.line, 1, "a click on the second row: the long line");
+            d.check(at.column > 20, format!"and a place on its second row: column %s"(at.column));
+            const r = view.rectInScene(at);
+            d.check(r.minY > row1.minY + h / 2, "drawn on the second row");
+        });
+
+        // Narrower: more rows; off, back to one
+        int narrow;
+        d.ui({ view.prefWidth(200); });
+        d.settle();
+        d.ui({
+            const lh = view.lineHeight;
+            const r1 = view.rectInScene(TextPosition(1, 0)), r2 = view.rectInScene(TextPosition(2, 0));
+            narrow = cast(int) ((r2.minY - r1.minY) / lh + 0.5f);
+            d.check(narrow >= 4, format!"narrower, more rows: %s"(narrow));
+            view.setWrapText(false);
+        });
+        d.settle();
+        d.ui({
+            const r1 = view.rectInScene(TextPosition(1, 0)), r2 = view.rectInScene(TextPosition(2, 0));
+            d.check(r2.minY - r1.minY < view.lineHeight * 1.5f, "unwrapped: a line a row");
+        });
+    });
+}
+
+/// A big file, wrapped: its lines' rows estimated but for those near the view, so opening it and
+/// going to its end is quick; and what's at the end's drawn where the caret is.
+void bigWrapped()
+{
+    TextView view;
+    TextBuffer buffer;
+    run("text view: a big file, wrapped", {
+        string[] lines;
+        foreach (i; 0 .. 100_000)
+            lines ~= format!"line %s: the quick brown fox jumps over the lazy dog, and then over it again"(i);
+        buffer = new TextBuffer(lines.join("\n"));
+        view = new TextView(buffer).wrapText(true).showLineNumbers(true).prefSize(400, 400);
+        return cast(Widget) new Column().fillWidth(false).add(view);
+    }, (Driver d) {
+        d.ui({ view.requestFocus(); });
+        d.settle();
+        const start = MonoTime.currTime;
+        d.key(SDL_Keycode.SDLK_END, SDL_Keymod.KMOD_LCTRL);
+        d.settle();
+        d.type("!");
+        d.settle();
+        const took = MonoTime.currTime - start;
+        d.ui({
+            d.check(view.caretPosition.line == 99_999, "at the end");
+            Bounds caret = view.rectInScene(view.caretPosition);
+            Bounds b = view.boundsInScene;
+            d.check(caret.minY >= b.minY && caret.maxY <= b.maxY + 1, format!"the caret in view: %s in %s"(caret, b));
+            d.check(caret.maxX <= b.maxX, format!"and across: %s in %s"(caret, b));
+        });
+        d.check(took < 3000.msecs, format!"to the end of 100,000 wrapped lines, quickly: %s"(took));
+        // Back to the start: the first line at the top
+        d.key(SDL_Keycode.SDLK_HOME, SDL_Keymod.KMOD_LCTRL);
+        d.settle();
+        d.ui({
+            Bounds caret = view.rectInScene(TextPosition(0, 0));
+            Bounds b = view.boundsInScene;
+            d.check(caret.minY >= b.minY && caret.minY < b.minY + 3 * view.lineHeight, format!"back at the top: %s in %s"(caret, b));
+        });
+    });
+}
