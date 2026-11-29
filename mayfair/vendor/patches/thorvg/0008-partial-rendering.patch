@@ -387,9 +387,71 @@
  
      ~SwRenderer();
  
+--- a/src/renderer/gpu_engine/wg/tvgWgCommon.cpp
++++ b/src/renderer/gpu_engine/wg/tvgWgCommon.cpp
+@@ -35,7 +35,10 @@
+     samplerNearestRepeat = createSampler(WGPUFilterMode_Nearest, WGPUMipmapFilterMode_Nearest, WGPUAddressMode_Repeat);
+     samplerLinearRepeat = createSampler(WGPUFilterMode_Linear, WGPUMipmapFilterMode_Linear, WGPUAddressMode_Repeat, 4);
+     samplerLinearMirror = createSampler(WGPUFilterMode_Linear, WGPUMipmapFilterMode_Linear, WGPUAddressMode_MirrorRepeat, 4);
+-    samplerLinearClamp = createSampler(WGPUFilterMode_Linear, WGPUMipmapFilterMode_Linear, WGPUAddressMode_ClampToEdge, 4);
++    //pictures': not anisotropic, which their textures, with no mipmaps, gain nothing from, and which
++    //some drivers (llvmpipe) take a footprint for from derivatives that vary with where the picture
++    //is in the target -- so drawn into a target of the changed part, it came out different
++    samplerLinearClamp = createSampler(WGPUFilterMode_Linear, WGPUMipmapFilterMode_Linear, WGPUAddressMode_ClampToEdge, 1);
+ 
+     layouts.initialize(device);
+ }
 --- a/src/renderer/gpu_engine/wg/tvgWgCompositor.cpp
 +++ b/src/renderer/gpu_engine/wg/tvgWgCompositor.cpp
-@@ -350,7 +350,7 @@
+@@ -24,11 +24,12 @@
+ #include "tvgWgShaderTypes.h"
+ #include <iostream>
+ 
+-void WgCompositor::updateViewMat(WgContext& context, uint32_t width, uint32_t height)
++void WgCompositor::updateViewMat(WgContext& context, uint32_t width, uint32_t height, int32_t x, int32_t y)
+ {
+-    if (bindGroupViewMat && viewMatWidth == width && viewMatHeight == height) return;
++    if (bindGroupViewMat && viewMatWidth == width && viewMatHeight == height && viewMatX == x && viewMatY == y) return;
+ 
+-    WgShaderTypeMat4x4f viewMat(width, height);
++    WgShaderTypeMat4x4f viewMat;
++    viewMat.update(width, height, x, y);
+     bool bufferChanged = context.allocateBufferUniform(bufferViewMat, &viewMat, sizeof(viewMat));
+ 
+     if (bufferChanged || !bindGroupViewMat) {
+@@ -38,6 +39,8 @@
+ 
+     viewMatWidth = width;
+     viewMatHeight = height;
++    viewMatX = x;
++    viewMatY = y;
+ }
+ 
+ 
+@@ -100,6 +103,11 @@
+ 
+ 
+ void WgCompositor::resize(WgContext& context, uint32_t width, uint32_t height) {
++    // the whole target's, so never while drawing into the small one; which goes, being for the old size
++    leaveSmall(context);
++    releaseSized(context, small);
++    screenWidth = width;
++    screenHeight = height;
+     // release existig handles
+     if ((this->width != width) || (this->height != height)) {
+         context.layouts.releaseBindGroup(bindGroupStorageTemp);
+@@ -139,8 +147,8 @@
+ RenderRegion WgCompositor::shrinkRenderRegion(const RenderRegion& rect)
+ {
+     return {
+-        {std::max(0, std::min((int32_t)width, rect.min.x)), std::max(0, std::min((int32_t)height, rect.min.y))},
+-        {std::max(0, std::min((int32_t)width, rect.max.x)), std::max(0, std::min((int32_t)height, rect.max.y))}
++        {std::max(0, std::min((int32_t)screenWidth, rect.min.x)), std::max(0, std::min((int32_t)screenHeight, rect.min.y))},
++        {std::max(0, std::min((int32_t)screenWidth, rect.max.x)), std::max(0, std::min((int32_t)screenHeight, rect.max.y))}
+     };
+ }
+ 
+@@ -350,7 +358,7 @@
      assert(mask);
      assert(renderPassEncoder);
      RenderRegion rect = shrinkRenderRegion(cmp->aabb);
@@ -398,16 +460,27 @@
      wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0);
      wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, src->bindGroupTexture, 0, nullptr);
      wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, mask->bindGroupTexture, 0, nullptr);
-@@ -379,6 +379,8 @@
+@@ -359,7 +367,7 @@
+ }
+ 
+ 
+-void WgCompositor::blit(WgContext& context, WGPUCommandEncoder encoder, WgRenderTarget* src, WGPUTextureView dstView)
++void WgCompositor::blit(WgContext& context, WGPUCommandEncoder encoder, WgRenderTarget* src, WGPUTextureView dstView, const RenderRegion* placed)
+ {
+     assert(!renderPassEncoder);
+     const WGPURenderPassDepthStencilAttachment depthStencilAttachment{
+@@ -379,6 +387,10 @@
      renderPassEncoder = wgpuCommandEncoderBeginRenderPass(encoder, &renderPassDesc);
      wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, src->bindGroupTexture, 0, nullptr);
      wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.blit);
++    //a small target, where it goes in the whole
++    if (placed) wgpuRenderPassEncoderSetViewport(renderPassEncoder, placed->min.x, placed->min.y, placed->w(), placed->h(), 0.0f, 1.0f);
 +    //only what changed, drawing in part: the rest of the destination is the last frame's
-+    if (partialActive) setScissor(0, 0, width, height);
++    if (partialActive) setScissor(0, 0, screenWidth, screenHeight);
      drawMeshImage(context, &meshDataBlit);
      wgpuRenderPassEncoderEnd(renderPassEncoder);
      wgpuRenderPassEncoderRelease(renderPassEncoder);
-@@ -437,7 +439,7 @@
+@@ -437,7 +449,7 @@
      const bool convex = renderData->convex;
      WgMeshData* mesh = renderData->convex ? &renderData->meshShape : &renderData->meshBBox;
  
@@ -416,7 +489,7 @@
  
      // setup stencil rules
      if (!convex) {
-@@ -482,7 +484,7 @@
+@@ -482,7 +494,7 @@
      copyTexture(&targetTemp0, target);
      beginRenderPassMS(commandEncoder, target, false);
      // render shape with blend settings
@@ -425,7 +498,7 @@
      // setup stencil rules
      WGPURenderPipeline stencilPipeline = (renderData->fillRule == FillRule::NonZero) ? pipelines.nonzero : pipelines.evenodd;
      wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0);
-@@ -520,7 +522,7 @@
+@@ -520,7 +532,7 @@
      assert(renderPassEncoder);
      if (renderData->renderSettingsShape.skip || renderData->meshShape.vbuffer.count == 0 || renderData->viewport.invalid()) return;
      WgRenderSettings& settings = renderData->renderSettingsShape;
@@ -434,7 +507,7 @@
      // setup stencil rules
      WGPURenderPipeline stencilPipeline = (renderData->fillRule == FillRule::NonZero) ? pipelines.nonzero : pipelines.evenodd;
      wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0);
-@@ -559,7 +561,7 @@
+@@ -559,7 +571,7 @@
      assert(renderPassEncoder);
      if (renderData->renderSettingsStroke.skip || renderData->meshStrokes.vbuffer.count == 0 || renderData->viewport.invalid()) return;
      WgRenderSettings& settings = renderData->renderSettingsStroke;
@@ -443,7 +516,7 @@
      // draw strokes to stencil (first pass)
      // setup stencil rules
      wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 255);
-@@ -598,7 +600,7 @@
+@@ -598,7 +610,7 @@
      endRenderPass();
      copyTexture(&targetTemp0, target);
      beginRenderPassMS(commandEncoder, target, false);
@@ -452,7 +525,7 @@
      // draw strokes to stencil (first pass)
      // setup stencil rules
      wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 255);
-@@ -636,7 +638,7 @@
+@@ -636,7 +648,7 @@
      assert(renderPassEncoder);
      if (renderData->renderSettingsStroke.skip || renderData->meshStrokes.vbuffer.count == 0 || renderData->viewport.invalid()) return;
      WgRenderSettings& settings = renderData->renderSettingsStroke;
@@ -461,7 +534,7 @@
      // draw strokes to stencil (first pass)
      // setup stencil rules
      wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 255);
-@@ -675,7 +677,7 @@
+@@ -675,7 +687,7 @@
      assert(renderPassEncoder);
      if (renderData->viewport.invalid() || !renderData->imageBindGroup) return;
      WgRenderSettings& settings = renderData->renderSettings;
@@ -470,7 +543,7 @@
      // draw stencil
      wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 255);
      wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, bindGroupViewMat, 0, nullptr);
-@@ -697,7 +699,7 @@
+@@ -697,7 +709,7 @@
      assert(renderPassEncoder);
      if (renderData->viewport.invalid() || !renderData->imageBindGroup) return;
      WgRenderSettings& settings = renderData->renderSettings;
@@ -479,7 +552,7 @@
      // copy current render target data to dst target
      WgRenderTarget *target = currentTarget;
      endRenderPass();
-@@ -726,7 +728,7 @@
+@@ -726,7 +738,7 @@
      assert(renderPassEncoder);
      if (renderData->viewport.invalid() || !renderData->imageBindGroup) return;
      WgRenderSettings& settings = renderData->renderSettings;
@@ -488,7 +561,7 @@
      // setup stencil rules
      wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 255);
      wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, bindGroupViewMat, 0, nullptr);
-@@ -754,7 +756,7 @@
+@@ -754,7 +766,7 @@
      assert(currentTarget);
      // draw scene
      RenderRegion rect = shrinkRenderRegion(compose->aabb);
@@ -497,7 +570,7 @@
      wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0);
      wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, scene->bindGroupTexture, 0, nullptr);
      wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, bindGroupOpacities[compose->opacity], 0, nullptr);
-@@ -776,7 +778,7 @@
+@@ -776,7 +788,7 @@
      // blend scene
      uint32_t blendMethodInd = (uint32_t)compose->blend;
      RenderRegion rect = shrinkRenderRegion(compose->aabb);
@@ -506,7 +579,7 @@
      wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0);
      wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, scene->bindGroupTexture, 0, nullptr);
      wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, targetTemp0.bindGroupTexture, 0, nullptr);
-@@ -788,7 +790,7 @@
+@@ -788,7 +800,7 @@
  
  void WgCompositor::markupClipPath(WgContext& context, WgRenderDataShape* renderData)
  {
@@ -515,25 +588,25 @@
      wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, bindGroupViewMat, 0, nullptr);
      // markup stencil
      if (renderData->meshStrokes.vbuffer.count > 0) {
-@@ -810,7 +812,7 @@
+@@ -810,7 +822,7 @@
      assert(renderPassEncoder);
      assert(paint->clips.count > 0);
      // reset scissor recr to full screen
 -    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, 0, 0, width, height);
-+    setScissor(0, 0, width, height);
++    setScissor(0, 0, screenWidth, screenHeight);
      // get render data
      WgRenderDataShape* renderData0 = (WgRenderDataShape*)paint->clips[0];
      // markup stencil
-@@ -862,7 +864,7 @@
+@@ -862,7 +874,7 @@
      assert(renderPassEncoder);
      assert(paint->clips.count > 0);
      // reset scissor recr to full screen
 -    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, 0, 0, width, height);
-+    setScissor(0, 0, width, height);
++    setScissor(0, 0, screenWidth, screenHeight);
      // get render data
      ARRAY_FOREACH(p, paint->clips) {
          WgRenderDataShape* renderData = (WgRenderDataShape*)(*p);
-@@ -889,14 +891,14 @@
+@@ -889,14 +901,14 @@
      copyTexture(&targetTemp0, dst);
      if (params->direction == 0) { // both
          beginRenderPass(commandEncoder, &targetTemp0); {
@@ -550,7 +623,7 @@
              wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, targetTemp0.bindGroupTexture, 0, nullptr);
              wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
              wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.gaussian_vert);
-@@ -904,7 +906,7 @@
+@@ -904,7 +916,7 @@
          } endRenderPass();
      } else if (params->direction == 1) { // horizontal
          beginRenderPass(commandEncoder, dst); {
@@ -559,7 +632,7 @@
              wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, targetTemp0.bindGroupTexture, 0, nullptr);
              wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
              wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.gaussian_horz);
-@@ -912,7 +914,7 @@
+@@ -912,7 +924,7 @@
          } endRenderPass();
      } else if (params->direction == 2) { // vertical
          beginRenderPass(commandEncoder, dst); {
@@ -568,7 +641,7 @@
              wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, targetTemp0.bindGroupTexture, 0, nullptr);
              wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
              wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.gaussian_vert);
-@@ -939,7 +941,7 @@
+@@ -939,7 +951,7 @@
      if (!tvg::zero(params->sigma)) {
          // horizontal
          beginRenderPass(commandEncoder, &targetTemp0); {
@@ -577,7 +650,7 @@
              wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, dst->bindGroupTexture, 0, nullptr);
              wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
              wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.gaussian_horz);
-@@ -947,7 +949,7 @@
+@@ -947,7 +959,7 @@
          } endRenderPass();
          // vertical
          beginRenderPass(commandEncoder, &targetTemp1); {
@@ -586,7 +659,7 @@
              wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, targetTemp0.bindGroupTexture, 0, nullptr);
              wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
              wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.gaussian_vert);
-@@ -957,7 +959,7 @@
+@@ -957,7 +969,7 @@
      // drop shadow
      copyTexture(&targetTemp0, dst, aabb);
      beginRenderPass(commandEncoder, dst); {
@@ -595,7 +668,7 @@
          wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, targetTemp0.bindGroupTexture, 0, nullptr);
          wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, targetTemp1.bindGroupTexture, 0, nullptr);
          wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 2, renderDataParams->bindGroupParams, 0, nullptr);
-@@ -980,7 +982,7 @@
+@@ -980,7 +992,7 @@
  
      copyTexture(&targetTemp0, dst, aabb);
      beginRenderPass(commandEncoder, dst); {
@@ -604,7 +677,7 @@
          wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, targetTemp0.bindGroupTexture, 0, nullptr);
          wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
          wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.fill_effect);
-@@ -1003,7 +1005,7 @@
+@@ -1003,7 +1015,7 @@
  
      copyTexture(&targetTemp0, dst, aabb);
      beginRenderPass(commandEncoder, dst); {
@@ -613,7 +686,7 @@
          wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, targetTemp0.bindGroupTexture, 0, nullptr);
          wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
          wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.tint_effect);
-@@ -1025,7 +1027,7 @@
+@@ -1025,7 +1037,7 @@
  
      copyTexture(&targetTemp0, dst, aabb);
      beginRenderPass(commandEncoder, dst); {
@@ -622,7 +695,7 @@
          wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, targetTemp0.bindGroupTexture, 0, nullptr);
          wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
          wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.tritone_effect);
-@@ -1034,3 +1036,20 @@
+@@ -1034,3 +1046,88 @@
  
      return true;
  }
@@ -632,6 +705,10 @@
 +{
 +    RenderRegion r{{x, y}, {x + w, y + h}};
 +    if (partialActive && effectDepth == 0) r.intersect(partialRect);
++    //in the target's own pixels, which start from the origin of the area it's for
++    r.min.x -= originX; r.max.x -= originX;
++    r.min.y -= originY; r.max.y -= originY;
++    r.intersect({{0, 0}, {(int32_t)width, (int32_t)height}});
 +    if (r.invalid()) r = {{0, 0}, {0, 0}};
 +    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, r.x(), r.y(), r.w(), r.h());
 +}
@@ -643,12 +720,103 @@
 +    auto region = paint->screenRegion();
 +    return region.invalid() || !region.intersected(partialRect);
 +}
++
++
++void WgCompositor::swapSized(SizedTargets& other)
++{
++    std::swap(width, other.width);
++    std::swap(height, other.height);
++    std::swap(texDepthStencil, other.texDepthStencil);
++    std::swap(texViewDepthStencil, other.texViewDepthStencil);
++    std::swap(texDepthStencilMS, other.texDepthStencilMS);
++    std::swap(texViewDepthStencilMS, other.texViewDepthStencilMS);
++    std::swap(targetTemp0, other.targetTemp0);
++    std::swap(targetTemp1, other.targetTemp1);
++    std::swap(bindGroupStorageTemp, other.bindGroupStorageTemp);
++}
++
++
++void WgCompositor::releaseSized(WgContext& context, SizedTargets& sized)
++{
++    context.layouts.releaseBindGroup(sized.bindGroupStorageTemp);
++    sized.targetTemp1.release(context);
++    sized.targetTemp0.release(context);
++    context.releaseTextureView(sized.texViewDepthStencilMS);
++    context.releaseTexture(sized.texDepthStencilMS);
++    context.releaseTextureView(sized.texViewDepthStencil);
++    context.releaseTexture(sized.texDepthStencil);
++    sized.width = sized.height = 0;
++}
++
++
++void WgCompositor::makeSized(WgContext& context, SizedTargets& sized, uint32_t width, uint32_t height)
++{
++    releaseSized(context, sized);
++    sized.width = width;
++    sized.height = height;
++    sized.texDepthStencil = context.createTexAttachement(width, height, WGPUTextureFormat_Depth24PlusStencil8, 1);
++    sized.texViewDepthStencil = context.createTextureView(sized.texDepthStencil);
++    sized.texDepthStencilMS = context.createTexAttachement(width, height, WGPUTextureFormat_Depth24PlusStencil8, 4);
++    sized.texViewDepthStencilMS = context.createTextureView(sized.texDepthStencilMS);
++    sized.targetTemp0.initialize(context, width, height);
++    sized.targetTemp1.initialize(context, width, height);
++    sized.bindGroupStorageTemp = context.layouts.createBindGroupStrorage2RO(sized.targetTemp0.texView, sized.targetTemp1.texView);
++}
++
++
++void WgCompositor::enterSmall(WgContext& context, uint32_t width, uint32_t height, int32_t x, int32_t y)
++{
++    leaveSmall(context);
++    if (small.width != width || small.height != height) makeSized(context, small, width, height);
++    swapSized(small);
++    inSmall = true;
++    originX = x;
++    originY = y;
++    updateViewMat(context, width, height, x, y);
++}
++
++
++void WgCompositor::leaveSmall(WgContext& context)
++{
++    if (!inSmall) return;
++    swapSized(small);
++    inSmall = false;
++    originX = originY = 0;
++    updateViewMat(context, width, height, 0, 0);
++}
 --- a/src/renderer/gpu_engine/wg/tvgWgCompositor.h
 +++ b/src/renderer/gpu_engine/wg/tvgWgCompositor.h
-@@ -105,6 +105,15 @@
+@@ -103,8 +103,41 @@
+     void markupClipPath(WgContext& context, WgRenderDataShape* renderData);
+     void renderClipPath(WgContext& context, WgRenderDataPaint* paint);
      void clearClipPath(WgContext& context, WgRenderDataPaint* paint);
-     void updateViewMat(WgContext& context, uint32_t width, uint32_t height);
+-    void updateViewMat(WgContext& context, uint32_t width, uint32_t height);
++    void updateViewMat(WgContext& context, uint32_t width, uint32_t height, int32_t x = 0, int32_t y = 0);
++
++    /* What's sized to the target, and a second set the size of a small area of it: drawing in
++       part, a frame's drawn into targets only as big as what changed, from (originX, originY)
++       in the whole target -- their clears and multisample resolves cost what they cover. */
++    struct SizedTargets {
++        uint32_t width{}, height{};
++        WGPUTexture texDepthStencil{};
++        WGPUTextureView texViewDepthStencil{};
++        WGPUTexture texDepthStencilMS{};
++        WGPUTextureView texViewDepthStencilMS{};
++        WgRenderTarget targetTemp0, targetTemp1;
++        WGPUBindGroup bindGroupStorageTemp{};
++    };
++    SizedTargets small;
++    bool inSmall{};
++    int32_t originX{}, originY{};
++    uint32_t screenWidth{}, screenHeight{}; //the whole target's
++    int32_t viewMatX{}, viewMatY{};
++    void swapSized(SizedTargets& other);
++    void releaseSized(WgContext& context, SizedTargets& sized);
++    void makeSized(WgContext& context, SizedTargets& sized, uint32_t width, uint32_t height);
  public:
++    // drawing into targets `width` by `height`, from (x, y) of the whole: see SizedTargets
++    void enterSmall(WgContext& context, uint32_t width, uint32_t height, int32_t x, int32_t y);
++    void leaveSmall(WgContext& context);
 +    /* Partial rendering: while it's on, every draw is cut to `partialRect`, what changed, and
 +       paints outside it skipped -- except inside a scene with effects (effectDepth), whose
 +       effects read what's round each pixel. */
@@ -661,6 +829,15 @@
      void initialize(WgContext& context, uint32_t width, uint32_t height);
      void initPools(WgContext& context);
      void release(WgContext& context);
+@@ -131,7 +164,7 @@
+     void composeScene(WgContext& context, WgRenderTarget* src, WgRenderTarget* mask, WgCompose* compose);
+ 
+     // blit render target to texture view (f.e. screen buffer)
+-    void blit(WgContext& context, WGPUCommandEncoder encoder, WgRenderTarget* src, WGPUTextureView dstView);
++    void blit(WgContext& context, WGPUCommandEncoder encoder, WgRenderTarget* src, WGPUTextureView dstView, const RenderRegion* placed = nullptr);
+ 
+     // effects
+     bool gaussianBlur(WgContext& context, WgRenderTarget* dst, const RenderEffectGaussianBlur* params, const WgCompose* compose);
 --- a/src/renderer/gpu_engine/wg/tvgWgRenderData.cpp
 +++ b/src/renderer/gpu_engine/wg/tvgWgRenderData.cpp
 @@ -679,3 +679,34 @@
@@ -781,7 +958,15 @@
  };
 --- a/src/renderer/gpu_engine/wg/tvgWgRenderer.cpp
 +++ b/src/renderer/gpu_engine/wg/tvgWgRenderer.cpp
-@@ -133,6 +133,8 @@
+@@ -46,6 +46,7 @@
+ 
+     // clear render  pool
+     mRenderTargetPool.release(mContext);
++    releaseSmall();
+ 
+     // clear rendering tree stacks
+     mCompositorList.clear();
+@@ -133,6 +134,8 @@
  RenderData WgRenderer::prepare(const RenderShape& rshape, RenderData data, const Matrix& transform, const Array<RenderData>& clips, uint8_t opacity, RenderUpdateFlag flags, bool clipper)
  {
      auto renderDataShape = data ? (WgRenderDataShape*)data : mRenderDataShapePool.allocate(mContext);
@@ -790,7 +975,7 @@
  
      // update geometry
      if (!data || (flags & (RenderUpdateFlag::Transform | RenderUpdateFlag::Path | RenderUpdateFlag::Stroke))) {
-@@ -176,12 +178,16 @@
+@@ -176,12 +179,16 @@
  
      if (flags & RenderUpdateFlag::Clip) renderDataShape->updateClips(clips);
  
@@ -807,7 +992,7 @@
      auto cacheStale = renderDataPicture->imageTexture && (renderDataPicture->imageStamp != mTextures.stamp);
      auto updateGeometry = !data || (flags & (RenderUpdateFlag::Transform | RenderUpdateFlag::Path | RenderUpdateFlag::Image));
      auto refreshTexture = ((flags & (RenderUpdateFlag::Path | RenderUpdateFlag::Image)) != RenderUpdateFlag::None);
-@@ -208,6 +214,14 @@
+@@ -208,6 +215,14 @@
  
      if (flags & RenderUpdateFlag::Clip) renderDataPicture->updateClips(clips);
  
@@ -822,7 +1007,7 @@
      return renderDataPicture;
  }
  
-@@ -218,6 +232,22 @@
+@@ -218,8 +233,55 @@
  
      mCompositor.reset(mContext);
  
@@ -842,10 +1027,53 @@
 +    mCompositor.partialRect = mDrawn;
 +    mCompositor.effectDepth = 0;
 +
++    // small enough to be worth targets of its own, and no effects to need what's round it
++    mSmall = false;
++    if (mPartial && mDrawn.valid() && !mEffectsSeen) {
++        const int32_t fw = mTargetSurface.w, fh = mTargetSurface.h;
++        /* Rounded up, and as big as they were if that's bigger, so they're kept from frame to
++           frame; but after a run of frames that would fit in a quarter of them, made smaller */
++        const int32_t needW = (mDrawn.w() + 63) / 64 * 64, needH = (mDrawn.h() + 63) / 64 * 64;
++        const int32_t hadW = mRenderTargetRootSmall.width, hadH = mRenderTargetRootSmall.height;
++        if (int64_t(needW) * needH * 4 <= int64_t(hadW) * hadH) ++mSmallOversized;
++        else mSmallOversized = 0;
++        const bool shrink = mSmallOversized > 60;
++        if (shrink) mSmallOversized = 0;
++        const int32_t pw = std::min(shrink ? needW : std::max(needW, hadW), fw);
++        const int32_t ph = std::min(shrink ? needH : std::max(needH, hadH), fh);
++        if (int64_t(pw) * ph * 2 <= int64_t(fw) * fh) {
++            if (mRenderTargetRootSmall.width != (uint32_t)pw || mRenderTargetRootSmall.height != (uint32_t)ph) {
++                releaseSmall();
++                mRenderTargetRootSmall.initialize(mContext, pw, ph);
++                mRenderTargetPoolSmall.initialize(mContext, pw, ph);
++            }
++            const int32_t ox = std::max(0, std::min(mDrawn.min.x, fw - pw));
++            const int32_t oy = std::max(0, std::min(mDrawn.min.y, fh - ph));
++            mSmallArea = {{ox, oy}, {ox + pw, oy + ph}};
++            mCompositor.enterSmall(mContext, pw, ph, ox, oy);
++            mSmall = true;
++        }
++    }
++    mEffectsSeen = false;
++    mRoot = mSmall ? &mRenderTargetRootSmall : &mRenderTargetRoot;
++    mPool = mSmall ? &mRenderTargetPoolSmall : &mRenderTargetPool;
++
      assert(mRenderTargetStack.count == 0);
-     mRenderTargetStack.push(&mRenderTargetRoot);
+-    mRenderTargetStack.push(&mRenderTargetRoot);
++    mRenderTargetStack.push(mRoot);
  
-@@ -267,9 +297,9 @@
+     // create root compose settings
+     WgCompose* compose = new WgCompose();
+@@ -230,7 +292,7 @@
+     mCompositorList.push(compose);
+ 
+     // create root scene
+-    WgSceneTask* sceneTask = new WgSceneTask(&mRenderTargetRoot, compose, nullptr);
++    WgSceneTask* sceneTask = new WgSceneTask(mRoot, compose, nullptr);
+     mRenderTaskList.push(sceneTask);
+     mSceneTaskStack.push(sceneTask);
+     return true;
+@@ -267,9 +329,9 @@
      // create command encoder for drawing
      WGPUCommandEncoder commandEncoder = mContext.createCommandEncoder();
  
@@ -857,7 +1085,15 @@
  
      // execute and release command encoder
      mContext.submitCommandEncoder(commandEncoder);
-@@ -290,6 +320,22 @@
+@@ -284,12 +346,30 @@
+     mRenderTaskList.clear();
+     ARRAY_FOREACH(p, mCompositorList) { delete (*p); };
+     mCompositorList.clear();
++    // the whole target's again, for whatever comes between frames
++    mCompositor.leaveSmall(mContext);
+     return true;
+ }
+ 
  
  void WgRenderer::dispose(RenderData data) {
      if (!mContext.queue) return;
@@ -880,7 +1116,7 @@
      ScopedLock lock(mDisposeKey);
      mDisposeRenderDatas.push(data);
  }
-@@ -344,6 +390,8 @@
+@@ -344,6 +424,8 @@
          auto& v2 = renderData->aabb.max;
          return {{int32_t(nearbyint(v1.x)), int32_t(nearbyint(v1.y))}, {int32_t(nearbyint(v2.x)), int32_t(nearbyint(v2.y))}};
      }
@@ -889,7 +1125,7 @@
      return {{0, 0}, {(int32_t)mTargetSurface.w, (int32_t)mTargetSurface.h}};
  }
  
-@@ -373,6 +421,7 @@
+@@ -373,6 +455,7 @@
      if (mContext.invalid()) return false;
  
      //TODO: clear the current target buffer only if clear() is called
@@ -897,7 +1133,7 @@
      return true;
  }
  
-@@ -393,6 +442,9 @@
+@@ -393,13 +476,16 @@
  
      if (!dstTexture) return false;
  
@@ -907,7 +1143,24 @@
      // insure that surface and offscreen target have the same size
      if ((wgpuTextureGetWidth(dstTexture) == mRenderTargetRoot.width) && 
          (wgpuTextureGetHeight(dstTexture) == mRenderTargetRoot.height)) {
-@@ -451,6 +503,7 @@
+         WGPUTextureView dstTextureView = mContext.createTextureView(dstTexture);
+         WGPUCommandEncoder commandEncoder = mContext.createCommandEncoder();
+-        // show root offscreen buffer
+-        mCompositor.blit(mContext, commandEncoder, &mRenderTargetRoot, dstTextureView);
++        // show root offscreen buffer: a small one where it goes
++        mCompositor.blit(mContext, commandEncoder, mRoot, dstTextureView, mSmall ? &mSmallArea : nullptr);
+         mContext.submitCommandEncoder(commandEncoder);
+         mContext.releaseCommandEncoder(commandEncoder);
+         mContext.releaseTextureView(dstTextureView);
+@@ -430,6 +516,7 @@
+ 
+     // update render targets dimensions
+     } else if ((mTargetSurface.w != w) || (mTargetSurface.h != h) || (type != 1 ? (surface != (WGPUSurface)target) : (targetTexture != (WGPUTexture)target))) {
++        releaseSmall();
+         mRenderTargetPool.release(mContext);
+         mRenderTargetRoot.release(mContext);
+         clearTargets();
+@@ -451,6 +538,7 @@
      mTargetSurface.w = w;
      mTargetSurface.h = h;
      mTargetSurface.cs = cs;
@@ -915,7 +1168,40 @@
  
      return true;
  }
-@@ -624,19 +677,44 @@
+@@ -482,7 +570,7 @@
+     // current composition
+     WgCompose* compose = (WgCompose*)cmp;
+     // allocate new render target and push to the render tree stack
+-    WgRenderTarget* newRenderTarget = mRenderTargetPool.allocate(mContext);
++    WgRenderTarget* newRenderTarget = mPool->allocate(mContext);
+     mRenderTargetStack.push(newRenderTarget);
+     // current and new scenes
+     WgSceneTask* curSceneTask = mSceneTaskStack.last();
+@@ -532,13 +620,13 @@
+ bool WgRenderer::endComposite(RenderCompositor* cmp)
+ {
+     // pop targets and scenes from render tree
+-    mRenderTargetPool.free(mContext, mRenderTargetStack.last());
++    mPool->free(mContext, mRenderTargetStack.last());
+     mSceneTaskStack.pop();
+     mRenderTargetStack.pop();
+     // in a case of masked target we must pop mask targets and scenes also
+     WgCompose* compose = (WgCompose*)cmp;
+     if (compose->masked) {
+-        mRenderTargetPool.free(mContext, mRenderTargetStack.last());
++        mPool->free(mContext, mRenderTargetStack.last());
+         mSceneTaskStack.pop();
+         mRenderTargetStack.pop();
+     }
+@@ -548,6 +636,7 @@
+ 
+ void WgRenderer::prepare(RenderEffect* effect, const Matrix& transform)
+ {
++    mEffectsSeen = true; //drawn whole this frame, then: see mSmall
+     if (!effect->rd) effect->rd = mRenderDataEffectParamsPool.allocate(mContext);
+     auto renderData = (WgRenderDataEffectParams*)effect->rd;
+ 
+@@ -624,19 +713,44 @@
  }
  
  
@@ -964,6 +1250,17 @@
  bool WgRenderer::intersectsShape(RenderData data, TVG_UNUSED const RenderRegion& region)
  {
      if (!data) return false;
+@@ -689,3 +803,10 @@
+     ++_rendererCnt;
+     _rendererMtx.unlock();
+ }
++
++
++void WgRenderer::releaseSmall()
++{
++    mRenderTargetPoolSmall.release(mContext);
++    mRenderTargetRootSmall.release(mContext);
++}
 --- a/src/renderer/gpu_engine/wg/tvgWgRenderer.h
 +++ b/src/renderer/gpu_engine/wg/tvgWgRenderer.h
 @@ -63,6 +63,7 @@
@@ -974,7 +1271,7 @@
  
      WgRenderer(uint32_t threads, EngineOption op);
      static bool term();
-@@ -104,6 +105,20 @@
+@@ -104,6 +105,32 @@
      Array<RenderData> mDisposeRenderDatas{};
      Key mDisposeKey{};
  
@@ -988,6 +1285,18 @@
 +    RenderRegion mDrawn{};
 +    bool mDrewAll = true;
 +    Array<WgRenderDataPicture*> mExternalPictures;
++    /* Drawing in part, a frame's drawn into a root target and pool only as big as what changed,
++       rounded up, so they're kept from one frame to the next (`mSmallArea`, where in the whole),
++       then drawn into the whole there -- unless a scene has effects, which read round each pixel. */
++    WgRenderTarget mRenderTargetRootSmall;
++    WgRenderTargetPool mRenderTargetPoolSmall;
++    WgRenderTarget* mRoot = &mRenderTargetRoot;
++    WgRenderTargetPool* mPool = &mRenderTargetPool;
++    bool mSmall = false;
++    RenderRegion mSmallArea{};
++    bool mEffectsSeen = false;
++    uint32_t mSmallOversized = 0; //frames in a row whose change would fit a quarter of the small targets
++    void releaseSmall();
 +    Key mDamageKey{};
 +    void addDamage(const RenderRegion& region);          // takes mDamageKey
 +    void addDamageLocked(const RenderRegion& region);    // with mDamageKey held
@@ -995,6 +1304,38 @@
      // gpu handles
      WGPUTexture targetTexture{}; // external handle
      WGPUSurfaceTexture surfaceTexture{};
+--- a/src/renderer/gpu_engine/wg/tvgWgShaderTypes.cpp
++++ b/src/renderer/gpu_engine/wg/tvgWgShaderTypes.cpp
+@@ -80,10 +80,18 @@
+ 
+ void WgShaderTypeMat4x4f::update(size_t w, size_t h)
+ {
++    update(w, h, 0, 0);
++}
++
++
++void WgShaderTypeMat4x4f::update(size_t w, size_t h, int32_t x, int32_t y)
++{
+     mat[0]  = +2.0f / w; mat[1]  = +0.0f;     mat[2]  = +0.0f; mat[3]  = +0.0f;
+     mat[4]  = +0.0f;     mat[5]  = -2.0f / h; mat[6]  = +0.0f; mat[7]  = +0.0f;
+     mat[8]  = +0.0f;     mat[9]  = +0.0f;     mat[10] = -1.0f; mat[11] = +0.0f;
+-    mat[12] = -1.0f;     mat[13] = +1.0f;     mat[14] = +0.0f; mat[15] = +1.0f;
++    mat[12] = -1.0f - 2.0f * x / w;
++    mat[13] = +1.0f + 2.0f * y / h;
++    mat[14] = +0.0f; mat[15] = +1.0f;
+ }
+ 
+ //************************************************************************
+--- a/src/renderer/gpu_engine/wg/tvgWgShaderTypes.h
++++ b/src/renderer/gpu_engine/wg/tvgWgShaderTypes.h
+@@ -40,6 +40,7 @@
+     void identity();
+     void update(const Matrix& transform);
+     void update(size_t w, size_t h);
++    void update(size_t w, size_t h, int32_t x, int32_t y); //of the target's area from (x, y)
+ };
+ 
+ // vec4f
 --- a/src/renderer/tvgCanvas.cpp
 +++ b/src/renderer/tvgCanvas.cpp
 @@ -97,6 +97,21 @@

@@ -308,9 +308,9 @@ What's still to be done, that I know of:
 **Rendering**
 - Drawing only what changed on the OpenGL renderer, which draws straight into the window's own
   buffers, which don't keep the last frame. It draws every frame whole.
-- WebGPU drawing in part still clears and resolves its whole multisampled target for each
-  render pass, which is most of what a small change costs now. Targets the size of what changed
-  would save it.
+- WebGPU draws a change whole-window size, as it always did, while a scene with effects (a
+  popup's shadow, a blur) is on screen: effects read round each pixel, so they can't be drawn
+  into targets the size of only what changed.
 - A change at each end of the window redraws all between them on WebGPU: it's kept as one
   rectangle, where the CPU renderer keeps a list.
 
