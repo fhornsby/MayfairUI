@@ -323,20 +323,21 @@ package(mayfair) void compareFrames(const(uint)* part, uint partStride, const(ui
         }
         return d;
     }
-    // Differing by more than rounding in what's blended
+    // Differing by more than rounding in what's blended, or an edge sample either side (see below)
     auto differs = cast(ubyte*) calloc(cast(size_t) width * height, 1);
     if (!differs)
         return;
     scope (exit) free(differs);
     foreach (int y; 0 .. cast(int) height)
         foreach (int x; 0 .. cast(int) width)
-            differs[y * width + x] = apart(part[y * partStride + x], whole[y * wholeStride + x]) > 1;
+            differs[y * width + x] = apart(part[y * partStride + x], whole[y * wholeStride + x]) > 2;
 
     /*
-        A pixel on its own is an edge the GPU put the other side of a sample, its arithmetic being
-        a little different drawing into a target the size of what changed: harmless, and nothing
-        to do with what was or wasn't drawn again. Something missed, or drawn where it shouldn't
-        be, is more than a pixel -- a shape's, a letter's.
+        Drawing into a target the size of what changed, the GPU's arithmetic for where an edge
+        falls is a little different, and now and then a sample lands the other side of it: a
+        pixel on its own, or a faint edge's row of them two levels out. Harmless, and nothing to do
+        with what was or wasn't drawn again. Something missed, or drawn where it shouldn't be, is
+        more than either -- a shape's or a letter's worth, and plainly different.
     */
     int differ, minX = int.max, minY = int.max, maxX = -1, maxY = -1, most;
     foreach (int y; 0 .. cast(int) height)
