@@ -387,6 +387,614 @@
  
      ~SwRenderer();
  
+--- a/src/renderer/gpu_engine/wg/tvgWgCompositor.cpp
++++ b/src/renderer/gpu_engine/wg/tvgWgCompositor.cpp
+@@ -350,7 +350,7 @@
+     assert(mask);
+     assert(renderPassEncoder);
+     RenderRegion rect = shrinkRenderRegion(cmp->aabb);
+-    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, rect.x(), rect.y(), rect.w(), rect.h());
++    setScissor(rect.x(), rect.y(), rect.w(), rect.h());
+     wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0);
+     wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, src->bindGroupTexture, 0, nullptr);
+     wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, mask->bindGroupTexture, 0, nullptr);
+@@ -379,6 +379,8 @@
+     renderPassEncoder = wgpuCommandEncoderBeginRenderPass(encoder, &renderPassDesc);
+     wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, src->bindGroupTexture, 0, nullptr);
+     wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.blit);
++    //only what changed, drawing in part: the rest of the destination is the last frame's
++    if (partialActive) setScissor(0, 0, width, height);
+     drawMeshImage(context, &meshDataBlit);
+     wgpuRenderPassEncoderEnd(renderPassEncoder);
+     wgpuRenderPassEncoderRelease(renderPassEncoder);
+@@ -437,7 +439,7 @@
+     const bool convex = renderData->convex;
+     WgMeshData* mesh = renderData->convex ? &renderData->meshShape : &renderData->meshBBox;
+ 
+-    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
++    setScissor(renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
+ 
+     // setup stencil rules
+     if (!convex) {
+@@ -482,7 +484,7 @@
+     copyTexture(&targetTemp0, target);
+     beginRenderPassMS(commandEncoder, target, false);
+     // render shape with blend settings
+-    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
++    setScissor(renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
+     // setup stencil rules
+     WGPURenderPipeline stencilPipeline = (renderData->fillRule == FillRule::NonZero) ? pipelines.nonzero : pipelines.evenodd;
+     wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0);
+@@ -520,7 +522,7 @@
+     assert(renderPassEncoder);
+     if (renderData->renderSettingsShape.skip || renderData->meshShape.vbuffer.count == 0 || renderData->viewport.invalid()) return;
+     WgRenderSettings& settings = renderData->renderSettingsShape;
+-    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
++    setScissor(renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
+     // setup stencil rules
+     WGPURenderPipeline stencilPipeline = (renderData->fillRule == FillRule::NonZero) ? pipelines.nonzero : pipelines.evenodd;
+     wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0);
+@@ -559,7 +561,7 @@
+     assert(renderPassEncoder);
+     if (renderData->renderSettingsStroke.skip || renderData->meshStrokes.vbuffer.count == 0 || renderData->viewport.invalid()) return;
+     WgRenderSettings& settings = renderData->renderSettingsStroke;
+-    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
++    setScissor(renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
+     // draw strokes to stencil (first pass)
+     // setup stencil rules
+     wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 255);
+@@ -598,7 +600,7 @@
+     endRenderPass();
+     copyTexture(&targetTemp0, target);
+     beginRenderPassMS(commandEncoder, target, false);
+-    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
++    setScissor(renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
+     // draw strokes to stencil (first pass)
+     // setup stencil rules
+     wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 255);
+@@ -636,7 +638,7 @@
+     assert(renderPassEncoder);
+     if (renderData->renderSettingsStroke.skip || renderData->meshStrokes.vbuffer.count == 0 || renderData->viewport.invalid()) return;
+     WgRenderSettings& settings = renderData->renderSettingsStroke;
+-    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
++    setScissor(renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
+     // draw strokes to stencil (first pass)
+     // setup stencil rules
+     wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 255);
+@@ -675,7 +677,7 @@
+     assert(renderPassEncoder);
+     if (renderData->viewport.invalid() || !renderData->imageBindGroup) return;
+     WgRenderSettings& settings = renderData->renderSettings;
+-    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
++    setScissor(renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
+     // draw stencil
+     wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 255);
+     wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, bindGroupViewMat, 0, nullptr);
+@@ -697,7 +699,7 @@
+     assert(renderPassEncoder);
+     if (renderData->viewport.invalid() || !renderData->imageBindGroup) return;
+     WgRenderSettings& settings = renderData->renderSettings;
+-    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
++    setScissor(renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
+     // copy current render target data to dst target
+     WgRenderTarget *target = currentTarget;
+     endRenderPass();
+@@ -726,7 +728,7 @@
+     assert(renderPassEncoder);
+     if (renderData->viewport.invalid() || !renderData->imageBindGroup) return;
+     WgRenderSettings& settings = renderData->renderSettings;
+-    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
++    setScissor(renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
+     // setup stencil rules
+     wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 255);
+     wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, bindGroupViewMat, 0, nullptr);
+@@ -754,7 +756,7 @@
+     assert(currentTarget);
+     // draw scene
+     RenderRegion rect = shrinkRenderRegion(compose->aabb);
+-    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, rect.x(), rect.y(), rect.w(), rect.h());
++    setScissor(rect.x(), rect.y(), rect.w(), rect.h());
+     wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0);
+     wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, scene->bindGroupTexture, 0, nullptr);
+     wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, bindGroupOpacities[compose->opacity], 0, nullptr);
+@@ -776,7 +778,7 @@
+     // blend scene
+     uint32_t blendMethodInd = (uint32_t)compose->blend;
+     RenderRegion rect = shrinkRenderRegion(compose->aabb);
+-    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, rect.x(), rect.y(), rect.w(), rect.h());
++    setScissor(rect.x(), rect.y(), rect.w(), rect.h());
+     wgpuRenderPassEncoderSetStencilReference(renderPassEncoder, 0);
+     wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, scene->bindGroupTexture, 0, nullptr);
+     wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, targetTemp0.bindGroupTexture, 0, nullptr);
+@@ -788,7 +790,7 @@
+ 
+ void WgCompositor::markupClipPath(WgContext& context, WgRenderDataShape* renderData)
+ {
+-    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
++    setScissor(renderData->viewport.x(), renderData->viewport.y(), renderData->viewport.w(), renderData->viewport.h());
+     wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, bindGroupViewMat, 0, nullptr);
+     // markup stencil
+     if (renderData->meshStrokes.vbuffer.count > 0) {
+@@ -810,7 +812,7 @@
+     assert(renderPassEncoder);
+     assert(paint->clips.count > 0);
+     // reset scissor recr to full screen
+-    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, 0, 0, width, height);
++    setScissor(0, 0, width, height);
+     // get render data
+     WgRenderDataShape* renderData0 = (WgRenderDataShape*)paint->clips[0];
+     // markup stencil
+@@ -862,7 +864,7 @@
+     assert(renderPassEncoder);
+     assert(paint->clips.count > 0);
+     // reset scissor recr to full screen
+-    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, 0, 0, width, height);
++    setScissor(0, 0, width, height);
+     // get render data
+     ARRAY_FOREACH(p, paint->clips) {
+         WgRenderDataShape* renderData = (WgRenderDataShape*)(*p);
+@@ -889,14 +891,14 @@
+     copyTexture(&targetTemp0, dst);
+     if (params->direction == 0) { // both
+         beginRenderPass(commandEncoder, &targetTemp0); {
+-            wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, aabb.x(), aabb.y(), aabb.w(), aabb.h());
++            setScissor(aabb.x(), aabb.y(), aabb.w(), aabb.h());
+             wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, dst->bindGroupTexture, 0, nullptr);
+             wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
+             wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.gaussian_horz);
+             drawMeshImage(context, &meshDataBlit);
+         } endRenderPass();
+         beginRenderPass(commandEncoder, dst); {
+-            wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, aabb.x(), aabb.y(), aabb.w(), aabb.h());
++            setScissor(aabb.x(), aabb.y(), aabb.w(), aabb.h());
+             wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, targetTemp0.bindGroupTexture, 0, nullptr);
+             wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
+             wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.gaussian_vert);
+@@ -904,7 +906,7 @@
+         } endRenderPass();
+     } else if (params->direction == 1) { // horizontal
+         beginRenderPass(commandEncoder, dst); {
+-            wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, aabb.x(), aabb.y(), aabb.w(), aabb.h());
++            setScissor(aabb.x(), aabb.y(), aabb.w(), aabb.h());
+             wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, targetTemp0.bindGroupTexture, 0, nullptr);
+             wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
+             wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.gaussian_horz);
+@@ -912,7 +914,7 @@
+         } endRenderPass();
+     } else if (params->direction == 2) { // vertical
+         beginRenderPass(commandEncoder, dst); {
+-            wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, aabb.x(), aabb.y(), aabb.w(), aabb.h());
++            setScissor(aabb.x(), aabb.y(), aabb.w(), aabb.h());
+             wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, targetTemp0.bindGroupTexture, 0, nullptr);
+             wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
+             wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.gaussian_vert);
+@@ -939,7 +941,7 @@
+     if (!tvg::zero(params->sigma)) {
+         // horizontal
+         beginRenderPass(commandEncoder, &targetTemp0); {
+-            wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, aabb.x(), aabb.y(), aabb.w(), aabb.h());
++            setScissor(aabb.x(), aabb.y(), aabb.w(), aabb.h());
+             wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, dst->bindGroupTexture, 0, nullptr);
+             wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
+             wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.gaussian_horz);
+@@ -947,7 +949,7 @@
+         } endRenderPass();
+         // vertical
+         beginRenderPass(commandEncoder, &targetTemp1); {
+-            wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, aabb.x(), aabb.y(), aabb.w(), aabb.h());
++            setScissor(aabb.x(), aabb.y(), aabb.w(), aabb.h());
+             wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, targetTemp0.bindGroupTexture, 0, nullptr);
+             wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
+             wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.gaussian_vert);
+@@ -957,7 +959,7 @@
+     // drop shadow
+     copyTexture(&targetTemp0, dst, aabb);
+     beginRenderPass(commandEncoder, dst); {
+-        wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, aabb.x(), aabb.y(), aabb.w(), aabb.h());
++        setScissor(aabb.x(), aabb.y(), aabb.w(), aabb.h());
+         wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, targetTemp0.bindGroupTexture, 0, nullptr);
+         wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, targetTemp1.bindGroupTexture, 0, nullptr);
+         wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 2, renderDataParams->bindGroupParams, 0, nullptr);
+@@ -980,7 +982,7 @@
+ 
+     copyTexture(&targetTemp0, dst, aabb);
+     beginRenderPass(commandEncoder, dst); {
+-        wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, aabb.x(), aabb.y(), aabb.w(), aabb.h());
++        setScissor(aabb.x(), aabb.y(), aabb.w(), aabb.h());
+         wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, targetTemp0.bindGroupTexture, 0, nullptr);
+         wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
+         wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.fill_effect);
+@@ -1003,7 +1005,7 @@
+ 
+     copyTexture(&targetTemp0, dst, aabb);
+     beginRenderPass(commandEncoder, dst); {
+-        wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, aabb.x(), aabb.y(), aabb.w(), aabb.h());
++        setScissor(aabb.x(), aabb.y(), aabb.w(), aabb.h());
+         wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, targetTemp0.bindGroupTexture, 0, nullptr);
+         wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
+         wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.tint_effect);
+@@ -1025,7 +1027,7 @@
+ 
+     copyTexture(&targetTemp0, dst, aabb);
+     beginRenderPass(commandEncoder, dst); {
+-        wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, aabb.x(), aabb.y(), aabb.w(), aabb.h());
++        setScissor(aabb.x(), aabb.y(), aabb.w(), aabb.h());
+         wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, targetTemp0.bindGroupTexture, 0, nullptr);
+         wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 1, renderDataParams->bindGroupParams, 0, nullptr);
+         wgpuRenderPassEncoderSetPipeline(renderPassEncoder, pipelines.tritone_effect);
+@@ -1034,3 +1036,20 @@
+ 
+     return true;
+ }
++
++
++void WgCompositor::setScissor(int32_t x, int32_t y, int32_t w, int32_t h)
++{
++    RenderRegion r{{x, y}, {x + w, y + h}};
++    if (partialActive && effectDepth == 0) r.intersect(partialRect);
++    if (r.invalid()) r = {{0, 0}, {0, 0}};
++    wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, r.x(), r.y(), r.w(), r.h());
++}
++
++
++bool WgCompositor::culled(WgRenderDataPaint* paint)
++{
++    if (!partialActive || effectDepth > 0) return false;
++    auto region = paint->screenRegion();
++    return region.invalid() || !region.intersected(partialRect);
++}
+--- a/src/renderer/gpu_engine/wg/tvgWgCompositor.h
++++ b/src/renderer/gpu_engine/wg/tvgWgCompositor.h
+@@ -105,6 +105,15 @@
+     void clearClipPath(WgContext& context, WgRenderDataPaint* paint);
+     void updateViewMat(WgContext& context, uint32_t width, uint32_t height);
+ public:
++    /* Partial rendering: while it's on, every draw is cut to `partialRect`, what changed, and
++       paints outside it skipped -- except inside a scene with effects (effectDepth), whose
++       effects read what's round each pixel. */
++    bool partialActive{};
++    RenderRegion partialRect{};
++    uint32_t effectDepth{};
++    bool culled(WgRenderDataPaint* paint);
++    void setScissor(int32_t x, int32_t y, int32_t w, int32_t h);
++
+     void initialize(WgContext& context, uint32_t width, uint32_t height);
+     void initPools(WgContext& context);
+     void release(WgContext& context);
+--- a/src/renderer/gpu_engine/wg/tvgWgRenderData.cpp
++++ b/src/renderer/gpu_engine/wg/tvgWgRenderData.cpp
+@@ -679,3 +679,34 @@
+     }
+     return false;
+ }
++
++
++//***********************************************************************
++// Where paints are drawn, for partial rendering
++//***********************************************************************
++
++static RenderRegion _screenRegion(float x0, float y0, float x1, float y1)
++{
++    if (!(x0 <= x1 && y0 <= y1)) return {};
++    return {{int32_t(floorf(x0)) - 1, int32_t(floorf(y0)) - 1}, {int32_t(ceilf(x1)) + 1, int32_t(ceilf(y1)) + 1}};
++}
++
++
++RenderRegion WgRenderDataShape::screenRegion()
++{
++    if (aabb.max.x <= aabb.min.x || aabb.max.y <= aabb.min.y) return {};
++    return _screenRegion(aabb.min.x, aabb.min.y, aabb.max.x, aabb.max.y);
++}
++
++
++RenderRegion WgRenderDataPicture::screenRegion()
++{
++    if (meshData.vbuffer.count < 4) return {};
++    auto p = meshData.vbuffer.data;
++    float x0 = p[0].x, y0 = p[0].y, x1 = p[0].x, y1 = p[0].y;
++    for (uint32_t i = 1; i < 4; ++i) {
++        x0 = std::min(x0, p[i].x); y0 = std::min(y0, p[i].y);
++        x1 = std::max(x1, p[i].x); y1 = std::max(y1, p[i].y);
++    }
++    return _screenRegion(x0, y0, x1, y1);
++}
+--- a/src/renderer/gpu_engine/wg/tvgWgRenderData.h
++++ b/src/renderer/gpu_engine/wg/tvgWgRenderData.h
+@@ -73,6 +73,8 @@
+     virtual ~WgRenderDataPaint() {};
+     virtual void release(WgContext& context);
+     virtual Type type() { return Type::Undefined; };
++    //where it's drawn, in the target's pixels, a pixel round: for partial rendering
++    virtual RenderRegion screenRegion() { return {}; }
+ 
+     void updateClips(const Array<RenderData>& clips);
+ };
+@@ -98,6 +100,7 @@
+     void releaseMeshes();
+     void release(WgContext& context) override;
+     Type type() override { return Type::Shape; };
++    RenderRegion screenRegion() override;
+ };
+ 
+ class WgRenderDataShapePool {
+@@ -126,6 +129,8 @@
+     void clearImage();
+     void release(WgContext& context) override;
+     Type type() override { return Type::Picture; };
++    RenderRegion screenRegion() override;
++    bool externalListed{}; //in the renderer's list of pictures of the app's own textures
+ };
+ 
+ class WgRenderDataPicturePool {
+--- a/src/renderer/gpu_engine/wg/tvgWgRenderTask.cpp
++++ b/src/renderer/gpu_engine/wg/tvgWgRenderTask.cpp
+@@ -42,6 +42,8 @@
+ 
+ void WgSceneTask::run(WgContext& context, WgCompositor& compositor, WGPUCommandEncoder encoder)
+ {
++    // a scene with effects is drawn whole, drawing in part or not: they read round each pixel
++    if (effect) compositor.effectDepth++;
+     // begin the render pass for the current scene and clear the target content
+     compositor.beginRenderPassMS(encoder, renderTarget, true);
+     // run all children (scenes and shapes)
+@@ -49,8 +51,10 @@
+     // we must to end current render pass for current scene
+     compositor.endRenderPass();
+     // we must to apply effect for current scene
+-    if (effect)
++    if (effect) {
+         runEffect(context, compositor, encoder);
++        compositor.effectDepth--;
++    }
+     // there's no point in continuing if the scene has no destination target (e.g., the root scene)
+     if (!renderTargetDst) return;
+     // apply scene blending
+@@ -69,6 +73,10 @@
+ {
+     ARRAY_FOREACH(task, children) {
+         WgRenderTask* renderTask = *task;
++        // drawing in part, nothing outside what changed
++        if (auto paint = renderTask->paint()) {
++            if (compositor.culled(paint)) continue;
++        }
+         // we need to restore current render pass without clear
+         compositor.beginRenderPassMS(encoder, renderTarget, false);
+         // run children (shape or scene)
+--- a/src/renderer/gpu_engine/wg/tvgWgRenderTask.h
++++ b/src/renderer/gpu_engine/wg/tvgWgRenderTask.h
+@@ -27,6 +27,8 @@
+ 
+ // base class for any renderable objects 
+ struct WgRenderTask {
++    // the paint it draws, if it's a paint's: drawing in part, it's skipped where nothing changed
++    virtual WgRenderDataPaint* paint() { return nullptr; }
+     virtual ~WgRenderTask() {}
+     virtual void run(WgContext& context, WgCompositor& compositor, WGPUCommandEncoder encoder) = 0;
+ };
+@@ -39,6 +41,7 @@
+ 
+     WgPaintTask(WgRenderDataPaint* renderData, BlendMethod blendMethod) : 
+         renderData(renderData), blendMethod(blendMethod) {}
++    WgRenderDataPaint* paint() override { return renderData; }
+     // apply shape execution, including custom blending and clipping
+     void run(WgContext& context, WgCompositor& compositor, WGPUCommandEncoder encoder) override;
+ };
+--- a/src/renderer/gpu_engine/wg/tvgWgRenderer.cpp
++++ b/src/renderer/gpu_engine/wg/tvgWgRenderer.cpp
+@@ -133,6 +133,8 @@
+ RenderData WgRenderer::prepare(const RenderShape& rshape, RenderData data, const Matrix& transform, const Array<RenderData>& clips, uint8_t opacity, RenderUpdateFlag flags, bool clipper)
+ {
+     auto renderDataShape = data ? (WgRenderDataShape*)data : mRenderDataShapePool.allocate(mContext);
++    // where it was drawn, to be drawn again whatever's changed
++    if (data && flags != RenderUpdateFlag::None) addDamage(renderDataShape->screenRegion());
+ 
+     // update geometry
+     if (!data || (flags & (RenderUpdateFlag::Transform | RenderUpdateFlag::Path | RenderUpdateFlag::Stroke))) {
+@@ -176,12 +178,16 @@
+ 
+     if (flags & RenderUpdateFlag::Clip) renderDataShape->updateClips(clips);
+ 
++    // and where it is now
++    if (!data || flags != RenderUpdateFlag::None) addDamage(renderDataShape->screenRegion());
++
+     return renderDataShape;
+ }
+ 
+ RenderData WgRenderer::prepare(RenderSurface* surface, RenderData data, const Matrix& transform, const Array<RenderData>& clips, uint8_t opacity, FilterMethod filter, RenderUpdateFlag flags)
+ {
+     auto renderDataPicture = data ? (WgRenderDataPicture*)data : mRenderDataPicturePool.allocate(mContext);
++    if (data && flags != RenderUpdateFlag::None) addDamage(renderDataPicture->screenRegion());
+     auto cacheStale = renderDataPicture->imageTexture && (renderDataPicture->imageStamp != mTextures.stamp);
+     auto updateGeometry = !data || (flags & (RenderUpdateFlag::Transform | RenderUpdateFlag::Path | RenderUpdateFlag::Image));
+     auto refreshTexture = ((flags & (RenderUpdateFlag::Path | RenderUpdateFlag::Image)) != RenderUpdateFlag::None);
+@@ -208,6 +214,14 @@
+ 
+     if (flags & RenderUpdateFlag::Clip) renderDataPicture->updateClips(clips);
+ 
++    if (!data || flags != RenderUpdateFlag::None) addDamage(renderDataPicture->screenRegion());
++    // a texture of the app's own, which it draws into whenever it likes
++    if (surface->texture && !renderDataPicture->externalListed) {
++        ScopedLock lock(mDamageKey);
++        renderDataPicture->externalListed = true;
++        mExternalPictures.push(renderDataPicture);
++    }
++
+     return renderDataPicture;
+ }
+ 
+@@ -218,6 +232,22 @@
+ 
+     mCompositor.reset(mContext);
+ 
++    // in part, if the target keeps the last frame -- a texture, not a surface's next one
++    {
++        ScopedLock lock(mDamageKey);
++        ARRAY_FOREACH(p, mExternalPictures) addDamageLocked((*p)->screenRegion());
++        RenderRegion full{{0, 0}, {(int32_t)mTargetSurface.w, (int32_t)mTargetSurface.h}};
++        mPartial = !mDamageAll && targetTexture && !surface;
++        mDrawn = mPartial ? RenderRegion::intersect(mDamage, full) : full;
++        if (mPartial && mDrawn.invalid()) mDrawn = {};
++        mDrewAll = !mPartial;
++        mDamage = {};
++        mDamageAll = false;
++    }
++    mCompositor.partialActive = mPartial;
++    mCompositor.partialRect = mDrawn;
++    mCompositor.effectDepth = 0;
++
+     assert(mRenderTargetStack.count == 0);
+     mRenderTargetStack.push(&mRenderTargetRoot);
+ 
+@@ -267,9 +297,9 @@
+     // create command encoder for drawing
+     WGPUCommandEncoder commandEncoder = mContext.createCommandEncoder();
+ 
+-    // run rendering (all the fun is here)
++    // run rendering (all the fun is here): drawing in part, nothing to do if nothing changed
+     WgSceneTask* sceneTaskRoot = mSceneTaskStack.last();
+-    sceneTaskRoot->run(mContext, mCompositor, commandEncoder);
++    if (!mPartial || mDrawn.valid()) sceneTaskRoot->run(mContext, mCompositor, commandEncoder);
+ 
+     // execute and release command encoder
+     mContext.submitCommandEncoder(commandEncoder);
+@@ -290,6 +320,22 @@
+ 
+ void WgRenderer::dispose(RenderData data) {
+     if (!mContext.queue) return;
++    {
++        // where it was drawn, to be drawn again without it
++        auto paint = (WgRenderDataPaint*)data;
++        ScopedLock lock(mDamageKey);
++        addDamageLocked(paint->screenRegion());
++        if (paint->type() == Type::Picture && ((WgRenderDataPicture*)paint)->externalListed) {
++            ((WgRenderDataPicture*)paint)->externalListed = false;
++            for (uint32_t i = 0; i < mExternalPictures.count; ++i) {
++                if (mExternalPictures[i] == paint) {
++                    mExternalPictures[i] = mExternalPictures.last();
++                    mExternalPictures.pop();
++                    break;
++                }
++            }
++        }
++    }
+     ScopedLock lock(mDisposeKey);
+     mDisposeRenderDatas.push(data);
+ }
+@@ -344,6 +390,8 @@
+         auto& v2 = renderData->aabb.max;
+         return {{int32_t(nearbyint(v1.x)), int32_t(nearbyint(v1.y))}, {int32_t(nearbyint(v2.x)), int32_t(nearbyint(v2.y))}};
+     }
++    auto picture = renderData->screenRegion();
++    if (picture.valid()) return picture;
+     return {{0, 0}, {(int32_t)mTargetSurface.w, (int32_t)mTargetSurface.h}};
+ }
+ 
+@@ -373,6 +421,7 @@
+     if (mContext.invalid()) return false;
+ 
+     //TODO: clear the current target buffer only if clear() is called
++    mDamageAll = true; //drawn whole, then
+     return true;
+ }
+ 
+@@ -393,6 +442,9 @@
+ 
+     if (!dstTexture) return false;
+ 
++    // drawing in part, and nothing changed: the target has the frame already
++    if (mPartial && mDrawn.invalid()) return true;
++
+     // insure that surface and offscreen target have the same size
+     if ((wgpuTextureGetWidth(dstTexture) == mRenderTargetRoot.width) && 
+         (wgpuTextureGetHeight(dstTexture) == mRenderTargetRoot.height)) {
+@@ -451,6 +503,7 @@
+     mTargetSurface.w = w;
+     mTargetSurface.h = h;
+     mTargetSurface.cs = cs;
++    mDamageAll = true; //a new target, or one of a new size: nothing of the last frame in it
+ 
+     return true;
+ }
+@@ -624,19 +677,44 @@
+ }
+ 
+ 
+-void WgRenderer::damage(TVG_UNUSED RenderData rd, TVG_UNUSED const RenderRegion& region)
++void WgRenderer::damage(TVG_UNUSED RenderData rd, const RenderRegion& region)
+ {
+-    //TODO
++    addDamage(region);
+ }
+ 
+ 
+-bool WgRenderer::partial(bool disable)
++//its children's changes are told by its own damage(): drawing a bit more, then, is no harm
++bool WgRenderer::partial(TVG_UNUSED bool disable)
+ {
+-    //TODO
+     return false;
+ }
+ 
+ 
++void WgRenderer::addDamage(const RenderRegion& region)
++{
++    ScopedLock lock(mDamageKey);
++    addDamageLocked(region);
++}
++
++
++void WgRenderer::addDamageLocked(const RenderRegion& region)
++{
++    if (region.invalid()) return;
++    if (mDamage.invalid()) mDamage = region;
++    else mDamage.add(region);
++}
++
++
++int32_t WgRenderer::damaged(RenderRegion* regions, uint32_t max)
++{
++    if (mDrewAll) return -1;
++    if (mDrawn.invalid()) return 0;
++    if (max == 0) return -1;
++    regions[0] = mDrawn;
++    return 1;
++}
++
++
+ bool WgRenderer::intersectsShape(RenderData data, TVG_UNUSED const RenderRegion& region)
+ {
+     if (!data) return false;
+--- a/src/renderer/gpu_engine/wg/tvgWgRenderer.h
++++ b/src/renderer/gpu_engine/wg/tvgWgRenderer.h
+@@ -63,6 +63,7 @@
+     //partial rendering
+     void damage(RenderData rd, const RenderRegion& region) override;
+     bool partial(bool disable) override;
++    int32_t damaged(RenderRegion* regions, uint32_t max) override;
+ 
+     WgRenderer(uint32_t threads, EngineOption op);
+     static bool term();
+@@ -104,6 +105,20 @@
+     Array<RenderData> mDisposeRenderDatas{};
+     Key mDisposeKey{};
+ 
++    /* Partial rendering, into a texture target, which keeps the last frame: what's changed since
++       the last draw, as one rectangle -- or everything, after the target changed -- and what the
++       last draw changed, for damaged(). Pictures of the app's own textures change without
++       telling, so they're drawn again every time. */
++    RenderRegion mDamage{};
++    bool mDamageAll = true;
++    bool mPartial = false;
++    RenderRegion mDrawn{};
++    bool mDrewAll = true;
++    Array<WgRenderDataPicture*> mExternalPictures;
++    Key mDamageKey{};
++    void addDamage(const RenderRegion& region);          // takes mDamageKey
++    void addDamageLocked(const RenderRegion& region);    // with mDamageKey held
++
+     // gpu handles
+     WGPUTexture targetTexture{}; // external handle
+     WGPUSurfaceTexture surfaceTexture{};
 --- a/src/renderer/tvgCanvas.cpp
 +++ b/src/renderer/tvgCanvas.cpp
 @@ -97,6 +97,21 @@

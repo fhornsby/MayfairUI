@@ -223,17 +223,8 @@ public:
         that ThorVG wasn't told of, or a paint drew outside where it said it would. Says so, with
         where, on stderr. Slow: it's for running the tests with.
     */
-    static bool damageCheck() {
-        import core.stdc.stdlib : getenv;
-        static int checking = -1;
-        if (checking < 0)
-            checking = getenv("MAYFAIR_DAMAGE_CHECK") !is null;
-        return checking == 1;
-    }
-
     void checkDamage(const(int)[] xywh) {
         import core.stdc.stdlib : realloc;
-        import core.stdc.stdio : fprintf, stderr;
         const n = width * height;
         if (checkCopy.length < n) {
             auto p = cast(uint*) realloc(checkCopy.ptr, n * uint.sizeof);
@@ -248,50 +239,7 @@ public:
         tvg_canvas_update(_canvas);
         tvg_canvas_draw(_canvas, true);
         tvg_canvas_sync(_canvas);
-        int differ, minX = int.max, minY = int.max, maxX = -1, maxY = -1, most;
-        foreach (int y; 0 .. cast(int) height)
-            foreach (int x; 0 .. cast(int) width) {
-                const a = checkCopy[y * width + x], b = pixels[y * stride + x];
-                if (a == b)
-                    continue;
-                int d;
-                foreach (shift; 0 .. 4) {
-                    shift *= 8;
-                    const da = cast(int)((a >> shift) & 0xFF) - cast(int)((b >> shift) & 0xFF);
-                    d = d > (da < 0 ? -da : da) ? d : (da < 0 ? -da : da);
-                }
-                if (d <= 1)
-                    continue; // rounding, in what's blended
-                ++differ;
-                most = most > d ? most : d;
-                minX = x < minX ? x : minX;
-                minY = y < minY ? y : minY;
-                maxX = x > maxX ? x : maxX;
-                maxY = y > maxY ? y : maxY;
-            }
-        if (differ) {
-            // MAYFAIR_DAMAGE_CHECK=dir writes both frames there, as N-part.png and N-whole.png
-            import core.stdc.stdio : snprintf;
-            import core.stdc.stdlib : getenv;
-            __gshared int shown;
-            version (Posix) {
-                import core.sys.posix.sys.stat : stat, stat_t, S_IFDIR, S_IFMT;
-                const dir = getenv("MAYFAIR_DAMAGE_CHECK");
-                stat_t st;
-                if (stat(dir, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR) {
-                    char[512] path;
-                    snprintf(path.ptr, path.length, "%s/%d-part.png", dir, shown);
-                    snapshotTo(path.ptr, checkCopy.ptr, width, width, height);
-                    snprintf(path.ptr, path.length, "%s/%d-whole.png", dir, shown);
-                    snapshotTo(path.ptr, pixels, stride, width, height);
-                }
-            }
-            fprintf(stderr, "MAYFAIR_DAMAGE_CHECK %d: %d pixels differ, by up to %d, in %d,%d to %d,%d; changed was",
-                    shown++, differ, most, minX, minY, maxX, maxY);
-            for (size_t i = 0; i + 3 < xywh.length; i += 4)
-                fprintf(stderr, " %d,%d %dx%d", xywh[i], xywh[i + 1], xywh[i + 2], xywh[i + 3]);
-            fprintf(stderr, "\n");
-        }
+        compareFrames(checkCopy.ptr, width, pixels, stride, width, height, xywh);
     }
 
     // Whether the frames go on the window through ShmPresenter, not SDL
@@ -351,6 +299,69 @@ package(mayfair) void snapshot(const(uint)* pixels, uint stride, uint w, uint h)
 {
     import core.stdc.stdlib : getenv;
     snapshotTo(getenv("MAYFAIR_SNAPSHOT"), pixels, stride, w, h);
+}
+
+/*
+    MAYFAIR_DAMAGE_CHECK's comparison (see CpuRenderer.checkDamage): `part`, a frame drawn in part,
+    against `whole`, the same drawn whole. Where they differ by more than rounding, says so on
+    stderr, with what was said to have changed, `xywh`; MAYFAIR_DAMAGE_CHECK=dir also writes both
+    there, as N-part.png and N-whole.png.
+*/
+package(mayfair) void compareFrames(const(uint)* part, uint partStride, const(uint)* whole, uint wholeStride,
+                                    uint width, uint height, const(int)[] xywh) nothrow @nogc
+{
+    import core.stdc.stdio : fprintf, snprintf, stderr;
+    import core.stdc.stdlib : getenv;
+    int differ, minX = int.max, minY = int.max, maxX = -1, maxY = -1, most;
+    foreach (int y; 0 .. cast(int) height)
+        foreach (int x; 0 .. cast(int) width) {
+            const a = part[y * partStride + x], b = whole[y * wholeStride + x];
+            if (a == b)
+                continue;
+            int d;
+            foreach (shift; 0 .. 4) {
+                shift *= 8;
+                const da = cast(int)((a >> shift) & 0xFF) - cast(int)((b >> shift) & 0xFF);
+                d = d > (da < 0 ? -da : da) ? d : (da < 0 ? -da : da);
+            }
+            if (d <= 1)
+                continue; // rounding, in what's blended
+            ++differ;
+            most = most > d ? most : d;
+            minX = x < minX ? x : minX;
+            minY = y < minY ? y : minY;
+            maxX = x > maxX ? x : maxX;
+            maxY = y > maxY ? y : maxY;
+        }
+    if (!differ)
+        return;
+    __gshared int shown;
+    version (Posix) {
+        import core.sys.posix.sys.stat : stat, stat_t, S_IFDIR, S_IFMT;
+        const dir = getenv("MAYFAIR_DAMAGE_CHECK");
+        stat_t st;
+        if (stat(dir, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR) {
+            char[512] path;
+            snprintf(path.ptr, path.length, "%s/%d-part.png", dir, shown);
+            snapshotTo(path.ptr, part, partStride, width, height);
+            snprintf(path.ptr, path.length, "%s/%d-whole.png", dir, shown);
+            snapshotTo(path.ptr, whole, wholeStride, width, height);
+        }
+    }
+    fprintf(stderr, "MAYFAIR_DAMAGE_CHECK %d: %d pixels differ, by up to %d, in %d,%d to %d,%d; changed was",
+            shown++, differ, most, minX, minY, maxX, maxY);
+    for (size_t i = 0; i + 3 < xywh.length; i += 4)
+        fprintf(stderr, " %d,%d %dx%d", xywh[i], xywh[i + 1], xywh[i + 2], xywh[i + 3]);
+    fprintf(stderr, "\n");
+}
+
+/// Whether MAYFAIR_DAMAGE_CHECK is set.
+package(mayfair) bool damageCheck() nothrow @nogc {
+    import core.stdc.stdlib : getenv;
+    __gshared int checking = -1;
+    if (checking < 0)
+        checking = getenv("MAYFAIR_DAMAGE_CHECK") !is null;
+    return checking == 1;
 }
 
 /// The same, to `path`.

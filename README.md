@@ -127,7 +127,11 @@ and adds the toolkit around them.
 - **Notifications:** desktop notifications, with buttons, through the freedesktop.org
   notification service (or the desktop portal, in a Flatpak) on Linux and the BSDs.
 - **Rendering:** ThorVG on WebGPU (Vulkan or Metal underneath), falling back to OpenGL and then
-  to the CPU where the GPU can't.
+  to the CPU where the GPU can't. Only what changed is drawn again: a button's hover redraws the
+  button, not the window, and only that part goes to the screen -- on Wayland, the compositor's
+  told just that part changed (the CPU renderer puts its frames on the window itself there).
+  `MAYFAIR_DAMAGE_CHECK=1` draws each such frame whole as well and says where the two differ;
+  the end-to-end tests run clean with it.
 - **Themes:** Mayfair's own, and the Oriel desktop's (`mayfair.theme.oriel`): its palette, its
   traffic lights, and frosted-glass sidebars that run up behind the app's own title bar, which
   follows the sidebar as it's resized, hidden and shown (`TitleBar.sidebar`).
@@ -300,6 +304,15 @@ What's still to be done, that I know of:
 - Rows dragged into another order in `ListView` and `TreeView`, built in. Apps do it with their
   own cells for now, as the LaTeX editor's file tree does.
 - Scrolling a `ScrollPane` when something's dragged near its edge. `TextView` does it.
+
+**Rendering**
+- Drawing only what changed on the OpenGL renderer, which draws straight into the window's own
+  buffers, which don't keep the last frame. It draws every frame whole.
+- WebGPU drawing in part still clears and resolves its whole multisampled target for each
+  render pass, which is most of what a small change costs now. Targets the size of what changed
+  would save it.
+- A change at each end of the window redraws all between them on WebGPU: it's kept as one
+  rectangle, where the CPU renderer keeps a list.
 
 **Desktop**
 - A settings source for to replace GSettings, reducing dependency on GNOME.

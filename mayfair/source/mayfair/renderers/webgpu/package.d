@@ -65,6 +65,8 @@ private:
     bool unpaced;
     bool onShared;   // counted among the shared device's users
     bool surfaceConfigured; // and not unconfigured since, by suspend()
+    bool whole = true;      // the window's to be shown the next frame, though nothing in it changed
+    uint[] checkCopy;       // MAYFAIR_DAMAGE_CHECK's: the frame as drawn in part
 
 public:
     /*
@@ -245,8 +247,8 @@ public:
         offscreenDesc.mipLevelCount = 1;
         offscreenDesc.sampleCount = 1;
         offscreenDesc.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
-        // Readable back only for MAYFAIR_SNAPSHOT, which is all that copies from it
-        if (getenv("MAYFAIR_SNAPSHOT"))
+        // Readable back only for MAYFAIR_SNAPSHOT and MAYFAIR_DAMAGE_CHECK, which is all that copies from it
+        if (getenv("MAYFAIR_SNAPSHOT") || getenv("MAYFAIR_DAMAGE_CHECK"))
             offscreenDesc.usage |= WGPUTextureUsage_CopySrc;
         WGPUTexture nextOffscreen = wgpuDeviceCreateTexture(device, &offscreenDesc);
         if (!nextOffscreen) {
@@ -289,6 +291,7 @@ public:
 
         width = w;
         height = h;
+        whole = true;
         return true;
     }
 
@@ -300,11 +303,12 @@ public:
         size again without letting go of the ones it has, and they keep the device from ever being
         freed.)
     */
-    /// Every frame's drawn and handed over whole
     void exposed(){
+        whole = true;
     }
 
     void suspend(){
+        whole = true; // shown again, it's to be given a frame
         if (device)
             wgpuDevicePoll(device, true, null); // what's on its way to the window, drawn
         if (surface && surfaceConfigured)
@@ -323,6 +327,13 @@ public:
     */
     void snapshotOffscreen(){
         import mayfair.renderers.cpu : snapshot;
+        readOffscreen((const(uint)* pixels, uint stride, uint w, uint h) nothrow @nogc {
+            snapshot(pixels, stride, w, h);
+        });
+    }
+
+    /// The offscreen texture's pixels, as 0xAARRGGBB, handed to `use`: slow, as it waits for the GPU.
+    void readOffscreen(scope void delegate(const(uint)* pixels, uint stride, uint w, uint h) nothrow @nogc use){
         if (!offscreen)
             return;
         const w = wgpuTextureGetWidth(offscreen), h = wgpuTextureGetHeight(offscreen);
@@ -362,19 +373,34 @@ public:
         // BGRA8 bytes are a little-endian 0xAARRGGBB, which is what snapshot() takes
         auto pixels = cast(const(uint)*) wgpuBufferGetConstMappedRange(buffer, 0, cast(size_t) rowBytes * h);
         if (pixels)
-            snapshot(pixels, rowBytes / 4, w, h);
+            use(pixels, rowBytes / 4, w, h);
         wgpuBufferUnmap(buffer);
     }
 
     /// Draws the canvas's current scene into the offscreen target, scales that down into the
     /// window's next frame, and presents it.
     void present(){
+        import mayfair.renderers.cpu : damageCheck;
         const start = traceNow();
         tvg_canvas_update(_canvas);
-        tvg_canvas_draw(_canvas, true);
+        // Not cleared: the offscreen texture keeps the last frame, and ThorVG's engine draws again
+        // only where something changed (vendor/patches/thorvg/0008-partial-rendering.patch)
+        tvg_canvas_draw(_canvas, false);
         const afterDraw = traceNow();
         tvg_canvas_sync(_canvas); // ThorVG's work is finished in the offscreen texture by here
         const afterSync = traceNow();
+        int[4] xywh;
+        int count = -1;
+        tvg_canvas_get_damage(_canvas, xywh.ptr, 1, &count);
+        if (count >= 0 && damageCheck)
+            checkDamage(xywh[0 .. count * 4]);
+        // Nothing changed, and the window has the last frame: nothing to show it
+        if (count == 0 && !whole) {
+            trace("gpu   present  update+draw %.2f  sync %.2f  nothing changed",
+                  traceMs(start, afterDraw), traceMs(afterDraw, afterSync));
+            return;
+        }
+        whole = false;
         if (getenv("MAYFAIR_SNAPSHOT"))
             snapshotOffscreen();
 
@@ -417,9 +443,46 @@ public:
         // leaves nothing to show and the window stays on whatever it had.
         wgpuSurfacePresent(surface);
         wgpuTextureRelease(frame.texture);
-        trace("gpu   present  update+draw %.2f  sync %.2f  buffer wait %.2f  downsample %.2f  surface present %.2f ms",
+        trace("gpu   present  update+draw %.2f  sync %.2f  buffer wait %.2f  downsample %.2f  surface present %.2f ms  changed %d, %dx%d",
               traceMs(start, afterDraw), traceMs(afterDraw, afterSync), traceMs(afterSync, afterAcquire),
-              traceMs(afterAcquire, afterBlit), traceMs(afterBlit, traceNow()));
+              traceMs(afterAcquire, afterBlit), traceMs(afterBlit, traceNow()), count,
+              count > 0 ? xywh[2] : 0, count > 0 ? xywh[3] : 0);
+    }
+
+    /*
+        MAYFAIR_DAMAGE_CHECK for this renderer (see mayfair.renderers.cpu.compareFrames): each frame
+        drawn in part is read back, drawn again whole -- ThorVG handed the same target afresh --
+        read back again, and the two compared.
+    */
+    void checkDamage(const(int)[] xywh){
+        import core.stdc.stdlib : realloc;
+        import mayfair.renderers.cpu : compareFrames;
+        uint cw, ch;
+        readOffscreen((const(uint)* pixels, uint stride, uint w, uint h) nothrow @nogc {
+            const n = w * h;
+            if (checkCopy.length < n) {
+                auto p = cast(uint*) realloc(checkCopy.ptr, n * uint.sizeof);
+                if (!p)
+                    return;
+                checkCopy = p[0 .. n];
+            }
+            foreach (y; 0 .. h)
+                checkCopy[y * w .. (y + 1) * w] = pixels[y * stride .. y * stride + w];
+            cw = w;
+            ch = h;
+        });
+        if (!cw)
+            return;
+        enum textureTarget = 1;
+        tvg_wgcanvas_set_target(_canvas, cast(void*) device, cast(void*) instance, cast(void*) offscreen,
+                                cw, ch, TVG_COLORSPACE_ABGR8888S, textureTarget);
+        tvg_canvas_update(_canvas);
+        tvg_canvas_draw(_canvas, false);
+        tvg_canvas_sync(_canvas);
+        readOffscreen((const(uint)* pixels, uint stride, uint w, uint h) nothrow @nogc {
+            if (w == cw && h == ch)
+                compareFrames(checkCopy.ptr, cw, pixels, stride, w, h, xywh);
+        });
     }
 
 private:
