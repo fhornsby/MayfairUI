@@ -1,0 +1,491 @@
+--- a/src/bindings/capi/thorvg_capi.h
++++ b/src/bindings/capi/thorvg_capi.h
+@@ -809,6 +809,14 @@
+  */
+ TVG_API Tvg_Result tvg_canvas_set_viewport(Tvg_Canvas canvas, int32_t x, int32_t y, int32_t w, int32_t h);
+ 
++
++/*!
++* @brief What the last tvg_canvas_draw() changed in the target, after tvg_canvas_sync(): up to
++*        @p max rectangles, each four numbers in @p xywh -- x, y, width, height. @p count is how
++*        many, 0 if nothing changed, or -1 if it may have been anything.
++*/
++TVG_API Tvg_Result tvg_canvas_get_damage(Tvg_Canvas canvas, int32_t* xywh, uint32_t max, int32_t* count);
++
+ /** \} */   // end defgroup ThorVGCapi_Canvas
+ 
+ /**
+--- a/src/bindings/capi/tvgCapi.cpp
++++ b/src/bindings/capi/tvgCapi.cpp
+@@ -160,6 +160,14 @@
+ }
+ 
+ 
++TVG_API Tvg_Result tvg_canvas_get_damage(Tvg_Canvas canvas, int32_t* xywh, uint32_t max, int32_t* count)
++{
++    if (!canvas || !count || (max > 0 && !xywh)) return TVG_RESULT_INVALID_ARGUMENT;
++    *count = reinterpret_cast<Canvas*>(canvas)->damaged(xywh, max);
++    return TVG_RESULT_SUCCESS;
++}
++
++
+ /************************************************************************/
+ /* Paint API                                                            */
+ /************************************************************************/
+--- a/src/renderer/cpu_engine/tvgSwRaster.cpp
++++ b/src/renderer/cpu_engine/tvgSwRaster.cpp
+@@ -1292,39 +1292,43 @@
+ /************************************************************************/
+ 
+ template<typename fillMethod>
+-static bool _rasterCompositeGradientMaskedRle(SwSurface* surface, const SwRle* rle, const SwFill* fill, SwMask maskOp)
++static bool _rasterCompositeGradientMaskedRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill, SwMask maskOp)
+ {
+-    auto span = rle->data();
++    const SwSpan* end;
++    int32_t x, len;
+     auto cstride = surface->compositor->image.stride;
+     auto cbuffer = surface->compositor->image.buf8;
+ 
+-    for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
+-        auto cmp = &cbuffer[span->y * cstride + span->x];
+-        fillMethod()(fill, cmp, span->y, span->x, span->len, maskOp, span->coverage);
++    for (auto span = rle->fetch(bbox, &end); span < end; ++span) {
++            if (!span->fetch(bbox, x, len)) continue;
++        auto cmp = &cbuffer[span->y * cstride + x];
++        fillMethod()(fill, cmp, span->y, x, len, maskOp, span->coverage);
+     }
+     return _compositeMaskImage(surface, surface->compositor->image, surface->compositor->bbox);
+ }
+ 
+ 
+ template<typename fillMethod>
+-static bool _rasterDirectGradientMaskedRle(SwSurface* surface, const SwRle* rle, const SwFill* fill, SwMask maskOp)
++static bool _rasterDirectGradientMaskedRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill, SwMask maskOp)
+ {
+-    auto span = rle->data();
++    const SwSpan* end;
++    int32_t x, len;
+     auto cstride = surface->compositor->image.stride;
+     auto cbuffer = surface->compositor->image.buf8;
+     auto dbuffer = surface->buf8;
+ 
+-    for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
+-        auto cmp = &cbuffer[span->y * cstride + span->x];
+-        auto dst = &dbuffer[span->y * surface->stride + span->x];
+-        fillMethod()(fill, dst, span->y, span->x, span->len, cmp, maskOp, span->coverage);
++    for (auto span = rle->fetch(bbox, &end); span < end; ++span) {
++            if (!span->fetch(bbox, x, len)) continue;
++        auto cmp = &cbuffer[span->y * cstride + x];
++        auto dst = &dbuffer[span->y * surface->stride + x];
++        fillMethod()(fill, dst, span->y, x, len, cmp, maskOp, span->coverage);
+     }
+     return true;
+ }
+ 
+ 
+ template<typename fillMethod>
+-static bool _rasterGradientMaskedRle(SwSurface* surface, const SwRle* rle, const SwFill* fill)
++static bool _rasterGradientMaskedRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill)
+ {
+     auto method = surface->compositor->method;
+ 
+@@ -1332,61 +1336,68 @@
+ 
+     auto maskOp = _getMaskOp(method);
+ 
+-    if (_direct(method)) return _rasterDirectGradientMaskedRle<fillMethod>(surface, rle, fill, maskOp);
+-    else return _rasterCompositeGradientMaskedRle<fillMethod>(surface, rle, fill, maskOp);
++    if (_direct(method)) return _rasterDirectGradientMaskedRle<fillMethod>(surface, rle, bbox, fill, maskOp);
++    else return _rasterCompositeGradientMaskedRle<fillMethod>(surface, rle, bbox, fill, maskOp);
+     return false;
+ }
+ 
+ 
+ template<typename fillMethod>
+-static bool _rasterGradientMattedRle(SwSurface* surface, const SwRle* rle, const SwFill* fill)
++static bool _rasterGradientMattedRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill)
+ {
+     TVGLOG("SW_ENGINE", "Matted(%d) Rle Linear Gradient", (int)surface->compositor->method);
+ 
+-    auto span = rle->data();
++    const SwSpan* end;
++    int32_t x, len;
+     auto csize = surface->compositor->image.channelSize;
+     auto cbuffer = surface->compositor->image.buf8;
+     auto alpha = surface->alpha(surface->compositor->method);
+ 
+-    for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
+-        auto dst = &surface->buf32[span->y * surface->stride + span->x];
+-        auto cmp = &cbuffer[(span->y * surface->compositor->image.stride + span->x) * csize];
+-        fillMethod()(fill, dst, span->y, span->x, span->len, cmp, alpha, csize, span->coverage);
++    for (auto span = rle->fetch(bbox, &end); span < end; ++span) {
++            if (!span->fetch(bbox, x, len)) continue;
++        auto dst = &surface->buf32[span->y * surface->stride + x];
++        auto cmp = &cbuffer[(span->y * surface->compositor->image.stride + x) * csize];
++        fillMethod()(fill, dst, span->y, x, len, cmp, alpha, csize, span->coverage);
+     }
+     return true;
+ }
+ 
+ 
+ template<typename fillMethod>
+-static bool _rasterBlendingGradientRle(SwSurface* surface, const SwRle* rle, const SwFill* fill)
++static bool _rasterBlendingGradientRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill)
+ {
+-    auto span = rle->data();
++    const SwSpan* end;
++    int32_t x, len;
+ 
+-    for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
+-        auto dst = &surface->buf32[span->y * surface->stride + span->x];
+-        fillMethod()(fill, dst, span->y, span->x, span->len, opBlendPreNormal, surface->blender, span->coverage);
++    for (auto span = rle->fetch(bbox, &end); span < end; ++span) {
++            if (!span->fetch(bbox, x, len)) continue;
++        auto dst = &surface->buf32[span->y * surface->stride + x];
++        fillMethod()(fill, dst, span->y, x, len, opBlendPreNormal, surface->blender, span->coverage);
+     }
+     return true;
+ }
+ 
+ 
+ template<typename fillMethod>
+-static bool _rasterTranslucentGradientRle(SwSurface* surface, const SwRle* rle, const SwFill* fill)
++static bool _rasterTranslucentGradientRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill)
+ {
+-    auto span = rle->data();
++    const SwSpan* end;
++    int32_t x, len;
+ 
+     //32 bits
+     if (surface->channelSize == sizeof(uint32_t)) {
+-        for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
+-            auto dst = &surface->buf32[span->y * surface->stride + span->x];
+-            if (span->coverage == 255) fillMethod()(fill, dst, span->y, span->x, span->len, opBlendPreNormal, 255);
+-            else fillMethod()(fill, dst, span->y, span->x, span->len, opBlendNormal, span->coverage);
++        for (auto span = rle->fetch(bbox, &end); span < end; ++span) {
++            if (!span->fetch(bbox, x, len)) continue;
++            auto dst = &surface->buf32[span->y * surface->stride + x];
++            if (span->coverage == 255) fillMethod()(fill, dst, span->y, x, len, opBlendPreNormal, 255);
++            else fillMethod()(fill, dst, span->y, x, len, opBlendNormal, span->coverage);
+         }
+     //8 bits
+     } else if (surface->channelSize == sizeof(uint8_t)) {
+-        for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
+-            auto dst = &surface->buf8[span->y * surface->stride + span->x];
+-            fillMethod()(fill, dst, span->y, span->x, span->len, _opMaskAdd, span->coverage);
++        for (auto span = rle->fetch(bbox, &end); span < end; ++span) {
++            if (!span->fetch(bbox, x, len)) continue;
++            auto dst = &surface->buf8[span->y * surface->stride + x];
++            fillMethod()(fill, dst, span->y, x, len, _opMaskAdd, span->coverage);
+         }
+     }
+     return true;
+@@ -1394,23 +1405,26 @@
+ 
+ 
+ template<typename fillMethod>
+-static bool _rasterSolidGradientRle(SwSurface* surface, const SwRle* rle, const SwFill* fill)
++static bool _rasterSolidGradientRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill)
+ {
+-    auto span = rle->data();
++    const SwSpan* end;
++    int32_t x, len;
+ 
+     //32 bits
+     if (surface->channelSize == sizeof(uint32_t)) {
+-        for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
+-            auto dst = &surface->buf32[span->y * surface->stride + span->x];
+-            if (span->coverage == 255) fillMethod()(fill, dst, span->y, span->x, span->len, opBlendSrcOver, 255);
+-            else fillMethod()(fill, dst, span->y, span->x, span->len, opBlendInterp, span->coverage);
++        for (auto span = rle->fetch(bbox, &end); span < end; ++span) {
++            if (!span->fetch(bbox, x, len)) continue;
++            auto dst = &surface->buf32[span->y * surface->stride + x];
++            if (span->coverage == 255) fillMethod()(fill, dst, span->y, x, len, opBlendSrcOver, 255);
++            else fillMethod()(fill, dst, span->y, x, len, opBlendInterp, span->coverage);
+         }
+     //8 bits
+     } else if (surface->channelSize == sizeof(uint8_t)) {
+-        for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
+-            auto dst = &surface->buf8[span->y * surface->stride + span->x];
+-            if (span->coverage == 255) fillMethod()(fill, dst, span->y, span->x, span->len, _opMaskNone, 255);
+-            else fillMethod()(fill, dst, span->y, span->x, span->len, _opMaskAdd, span->coverage);
++        for (auto span = rle->fetch(bbox, &end); span < end; ++span) {
++            if (!span->fetch(bbox, x, len)) continue;
++            auto dst = &surface->buf8[span->y * surface->stride + x];
++            if (span->coverage == 255) fillMethod()(fill, dst, span->y, x, len, _opMaskNone, 255);
++            else fillMethod()(fill, dst, span->y, x, len, _opMaskAdd, span->coverage);
+         }
+     }
+ 
+@@ -1418,31 +1432,31 @@
+ }
+ 
+ 
+-static bool _rasterLinearGradientRle(SwSurface* surface, const SwRle* rle, const SwFill* fill)
++static bool _rasterLinearGradientRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill)
+ {
+     if (_compositing(surface)) {
+-        if (_matting(surface)) return _rasterGradientMattedRle<FillLinear>(surface, rle, fill);
+-        else return _rasterGradientMaskedRle<FillLinear>(surface, rle, fill);
++        if (_matting(surface)) return _rasterGradientMattedRle<FillLinear>(surface, rle, bbox, fill);
++        else return _rasterGradientMaskedRle<FillLinear>(surface, rle, bbox, fill);
+     } else if (_blending(surface)) {
+-        return _rasterBlendingGradientRle<FillLinear>(surface, rle, fill);
++        return _rasterBlendingGradientRle<FillLinear>(surface, rle, bbox, fill);
+     } else {
+-        if (fill->translucent) return _rasterTranslucentGradientRle<FillLinear>(surface, rle, fill);
+-        else return _rasterSolidGradientRle<FillLinear>(surface, rle, fill);
++        if (fill->translucent) return _rasterTranslucentGradientRle<FillLinear>(surface, rle, bbox, fill);
++        else return _rasterSolidGradientRle<FillLinear>(surface, rle, bbox, fill);
+     }
+     return false;
+ }
+ 
+ 
+-static bool _rasterRadialGradientRle(SwSurface* surface, const SwRle* rle, const SwFill* fill)
++static bool _rasterRadialGradientRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill)
+ {
+     if (_compositing(surface)) {
+-        if (_matting(surface)) return _rasterGradientMattedRle<FillRadial>(surface, rle, fill);
+-        else return _rasterGradientMaskedRle<FillRadial>(surface, rle, fill);
++        if (_matting(surface)) return _rasterGradientMattedRle<FillRadial>(surface, rle, bbox, fill);
++        else return _rasterGradientMaskedRle<FillRadial>(surface, rle, bbox, fill);
+     } else if (_blending(surface)) {
+-        return _rasterBlendingGradientRle<FillRadial>(surface, rle, fill);
++        return _rasterBlendingGradientRle<FillRadial>(surface, rle, bbox, fill);
+     } else {
+-        if (fill->translucent) return _rasterTranslucentGradientRle<FillRadial>(surface, rle, fill);
+-        else return _rasterSolidGradientRle<FillRadial>(surface, rle, fill);
++        if (fill->translucent) return _rasterTranslucentGradientRle<FillRadial>(surface, rle, bbox, fill);
++        else return _rasterSolidGradientRle<FillRadial>(surface, rle, bbox, fill);
+     }
+     return false;
+ }
+@@ -1690,8 +1704,8 @@
+         if (type == Type::LinearGradient) return _rasterLinearGradientRect(surface, bbox, shape->fill);
+         else if (type == Type::RadialGradient)return _rasterRadialGradientRect(surface, bbox, shape->fill);
+     } else if (shape->rle && shape->rle->valid()) {
+-        if (type == Type::LinearGradient) return _rasterLinearGradientRle(surface, shape->rle, shape->fill);
+-        else if (type == Type::RadialGradient) return _rasterRadialGradientRle(surface, shape->rle, shape->fill);
++        if (type == Type::LinearGradient) return _rasterLinearGradientRle(surface, shape->rle, bbox, shape->fill);
++        else if (type == Type::RadialGradient) return _rasterRadialGradientRle(surface, shape->rle, bbox, shape->fill);
+     } return false;
+ }
+ 
+@@ -1707,8 +1721,8 @@
+     }
+ 
+     auto type = fdata->type();
+-    if (type == Type::LinearGradient) return _rasterLinearGradientRle(surface, shape->strokeRle, shape->stroke->fill);
+-    else if (type == Type::RadialGradient) return _rasterRadialGradientRle(surface, shape->strokeRle, shape->stroke->fill);
++    if (type == Type::LinearGradient) return _rasterLinearGradientRle(surface, shape->strokeRle, bbox, shape->stroke->fill);
++    else if (type == Type::RadialGradient) return _rasterRadialGradientRle(surface, shape->strokeRle, bbox, shape->stroke->fill);
+     return false;
+ }
+ 
+--- a/src/renderer/cpu_engine/tvgSwRenderer.cpp
++++ b/src/renderer/cpu_engine/tvgSwRenderer.cpp
+@@ -333,10 +333,13 @@
+ 
+     dirtyRegion.commit();
+ 
+-    //clear buffer for partial regions
++    //clear buffer for partial regions, and find their bounds, for compositions
++    dirtyBounds = {};
+     for (int idx = 0; idx < RenderDirtyRegion::PARTITIONING; ++idx) {
+         ARRAY_FOREACH(p, dirtyRegion.get(idx)) {
+             rasterClear(surface, p->x(), p->y(), p->w(), p->h());
++            if (dirtyBounds.invalid()) dirtyBounds = *p;
++            else dirtyBounds.add(*p);
+         }
+     }
+ 
+@@ -363,6 +366,17 @@
+         rasterUnpremultiply(surface);
+     }
+ 
++    //what changed, for damaged(): kept past the dirty region's clearing
++    drawn.clear();
++    drewAll = fulldraw || dirtyRegion.deactivated();
++    if (!drewAll) {
++        for (int idx = 0; idx < RenderDirtyRegion::PARTITIONING; ++idx) {
++            ARRAY_FOREACH(p, dirtyRegion.get(idx)) {
++                if (p->valid()) drawn.push(*p);
++            }
++        }
++    }
++
+     dirtyRegion.clear();
+     fulldraw = false;
+ 
+@@ -370,6 +384,22 @@
+ }
+ 
+ 
++int32_t SwRenderer::damaged(RenderRegion* regions, uint32_t max)
++{
++    if (drewAll || !surface) return -1;
++    if (drawn.count <= max) {
++        for (uint32_t i = 0; i < drawn.count; ++i) regions[i] = drawn[i];
++        return int32_t(drawn.count);
++    }
++    if (max == 0) return -1;
++    //too many: their bounds
++    RenderRegion all = drawn[0];
++    ARRAY_FOREACH(p, drawn) all.add(*p);
++    regions[0] = all;
++    return 1;
++}
++
++
+ void SwRenderer::damage(RenderData rd, const RenderRegion& region)
+ {
+     SwTask* task = static_cast<SwTask*>(rd);
+@@ -641,6 +671,14 @@
+ RenderCompositor* SwRenderer::target(const RenderRegion& region, ColorSpace cs, CompositionFlag flags)
+ {
+     auto bbox = RenderRegion::intersect(region, {{0, 0}, {int32_t(surface->w), int32_t(surface->h)}});
++
++    /* Partial rendering draws only the dirty regions, into a composition as anywhere else: so a
++       composition needs to be no bigger than they are, rather than cleared and blended back whole
++       -- a masked window, say, for a button's hover. Not for post processing, whose effects read
++       what's round each pixel. */
++    if (!fulldraw && !dirtyRegion.deactivated() && !(flags & CompositionFlag::PostProcessing)) {
++        bbox.intersect(dirtyBounds);
++    }
+     if (bbox.invalid()) return nullptr;
+ 
+     auto cmp = request(CHANNEL_SIZE(cs), (flags & CompositionFlag::PostProcessing));
+@@ -828,6 +866,9 @@
+ void SwRenderer::dispose(RenderData data)
+ {
+     auto task = static_cast<SwTask*>(data);
++    //where it was drawn last is to be drawn again, without it
++    task->done();
++    if (!dirtyRegion.deactivated() && task->prvBox.valid()) dirtyRegion.add(task->prvBox);
+     if (task->pushed) task->disposed = true;
+     else delete(task);
+ }
+--- a/src/renderer/cpu_engine/tvgSwRenderer.h
++++ b/src/renderer/cpu_engine/tvgSwRenderer.h
+@@ -72,6 +72,7 @@
+     //partial rendering
+     void damage(RenderData rd, const RenderRegion& region) override;
+     bool partial(bool disable) override;
++    int32_t damaged(RenderRegion* regions, uint32_t max) override;
+ 
+     SwRenderer(uint32_t threads, EngineOption op);
+     static bool term();
+@@ -83,6 +84,9 @@
+     RenderDirtyRegion    dirtyRegion;                 //partial rendering support
+     SwMpool* mpool;                                   // designated memory pool
+     bool                 fulldraw = true;             //buffer is cleared (need to redraw full screen)
++    Array<RenderRegion>  drawn;                       //what the last draw changed
++    bool                 drewAll = true;              //or everything, as far as anyone knows
++    RenderRegion         dirtyBounds;                 //the bounds of this draw's dirty regions
+ 
+     ~SwRenderer();
+ 
+--- a/src/renderer/tvgCanvas.cpp
++++ b/src/renderer/tvgCanvas.cpp
+@@ -97,6 +97,21 @@
+ }
+ 
+ 
++int32_t Canvas::damaged(int32_t* xywh, uint32_t max) noexcept
++{
++    RenderRegion regions[64];
++    if (max > 64) max = 64;
++    auto count = pImpl->damaged(regions, max);
++    for (int32_t i = 0; i < count; ++i) {
++        xywh[i * 4] = regions[i].sx();
++        xywh[i * 4 + 1] = regions[i].sy();
++        xywh[i * 4 + 2] = regions[i].sw();
++        xywh[i * 4 + 3] = regions[i].sh();
++    }
++    return count;
++}
++
++
+ Result Canvas::sync() noexcept
+ {
+     return pImpl->sync();
+--- a/src/renderer/tvgCanvas.h
++++ b/src/renderer/tvgCanvas.h
+@@ -128,6 +128,11 @@
+         return Result::Unknown;
+     }
+ 
++    int32_t damaged(RenderRegion* regions, uint32_t max)
++    {
++        return renderer ? renderer->damaged(regions, max) : -1;
++    }
++
+     Result viewport(int32_t x, int32_t y, int32_t w, int32_t h)
+     {
+         if (status == Status::Synced || status == Status::Damaged) {
+--- a/src/renderer/tvgRender.h
++++ b/src/renderer/tvgRender.h
+@@ -630,6 +630,9 @@
+     //partial rendering
+     virtual void damage(RenderData rd, const RenderRegion& region) = 0;
+     virtual bool partial(bool disable) = 0;
++
++    //what the last draw changed: up to max regions, or -1 if it may have been anything
++    virtual int32_t damaged(TVG_UNUSED RenderRegion* regions, TVG_UNUSED uint32_t max) { return -1; }
+ };
+ 
+ static inline bool MASK_REGION_MERGING(MaskMethod method)
+--- a/src/renderer/tvgScene.h
++++ b/src/renderer/tvgScene.h
+@@ -46,7 +46,8 @@
+     ~SceneImpl()
+     {
+         clearPaints();
+-        resetEffects(false);
++        //what its effects drew, round what's in it, is to be drawn again without them
++        resetEffects(true);
+     }
+ 
+     void size(const Point& size)
+@@ -110,6 +111,9 @@
+             }
+         }
+ 
++        //where it was, for a fixed scene moved: drawn again without it as well as where it is now
++        auto was = vport;
++
+         //this viewport update is more performant than in bounds(). No idea.
+         vport = renderer->viewport();
+ 
+@@ -122,7 +126,10 @@
+ 
+         //bounds(renderer) here hinders parallelization
+         //TODO: we can bring the precise effects region here
+-        if (fixed || effects) impl.damage(vport);
++        if (fixed || effects) {
++            if (was.valid() && !(was == vport)) impl.damage(was);
++            impl.damage(vport);
++        }
+ 
+         return true;
+     }
+--- a/inc/thorvg.h
++++ b/inc/thorvg.h
+@@ -997,6 +997,15 @@
+     Result viewport(int32_t x, int32_t y, int32_t w, int32_t h) noexcept;
+ 
+     /**
++     * @brief What the last draw() changed in the target, after sync(): up to @p max rectangles,
++     *        each four numbers in @p xywh -- x, y, width, height.
++     *
++     * @return How many there are, 0 if nothing changed, or -1 if it may have been anything: the
++     *         first draw to a target, a cleared one, or an engine that doesn't track it.
++     */
++    int32_t damaged(int32_t* xywh, uint32_t max) noexcept;
++
++    /**
+      * @brief Guarantees that drawing task is finished.
+      *
+      * The Canvas rendering can be performed asynchronously. To make sure that rendering is finished,

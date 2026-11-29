@@ -252,6 +252,7 @@ public:
         background = tvg_shape_new();
         tvg_shape_set_fill_color(background, _fill.r, _fill.g, _fill.b, _translucent ? 0 : _fill.a);
         tvg_scene_add(paints, background); // added first, so it's drawn behind the tree
+        backgroundAt = backgroundAt.init;
 
         _root.styleClass.add("root"); // what a theme's .root rule, and its variables, are for
         _root.mount(this, paints);
@@ -416,8 +417,17 @@ public:
     {
         const m = frameMargin, r = frameRadius;
         const w = contentWidth, h = contentHeight;
-        tvg_shape_reset(background);
-        tvg_shape_append_rect(background, m, m, w, h, 0, 0, true);
+        /*
+            The window's shapes only change when it does: one changed is drawn again, wherever it
+            is, and the background's under everything. Set again each frame, ThorVG would redraw the
+            whole window each frame, though the same.
+        */
+        if ([m, m, w, h] != backgroundAt)
+        {
+            backgroundAt = [m, m, w, h];
+            tvg_shape_reset(background);
+            tvg_shape_append_rect(background, m, m, w, h, 0, 0, true);
+        }
         paintFrame(m, r, w, h);
         // The window's fill is what's behind the tree, unless it's translucent, and then what's
         // behind it isn't known: for subpixel text (see Widget.behind)
@@ -432,9 +442,13 @@ public:
             {
                 // Over the window's content, where its background is: inside the frame's margin,
                 // its shadow, and round at the corners as the window is
-                tvg_shape_reset(p._scrim);
-                tvg_shape_append_rect(p._scrim, m, m, w, h, r, r, true);
-                tvg_paint_set_opacity(p._scrim, cast(ubyte)(p._shownAmount * 255));
+                if ([m, m, w, h, r] != p._scrimAt)
+                {
+                    p._scrimAt = [m, m, w, h, r];
+                    tvg_shape_reset(p._scrim);
+                    tvg_shape_append_rect(p._scrim, m, m, w, h, r, r, true);
+                }
+                tvg_paint_set_opacity(p._scrim, cast(ubyte)(p._shownAmount * 255)); // only marked if it's changed
             }
             if (p._window)
             {
@@ -445,7 +459,11 @@ public:
                 auto t = Tvg_Matrix(paintScale, 0, -round(ox * paintScale),
                                     0, paintScale, -round(oy * paintScale),
                                     0, 0, 1);
-                tvg_paint_set_transform(p._layer, &t);
+                if (t != p._layerAt) // set, it's all drawn again, the same or not
+                {
+                    p._layerAt = t;
+                    tvg_paint_set_transform(p._layer, &t);
+                }
             }
             p.paintTree(0, 0, 0, 0, p._shownAmount);
         }
@@ -1377,6 +1395,8 @@ package(mayfair):
         // the popup in a scene of its own, which is what casts the shadow
         p._showingIn = this;
         p._layer = tvg_scene_new();
+        p._scrimAt = p._scrimAt.init; // put afresh in the new one
+        p._layerAt.e11 = float.nan;
         if (p.modal)
         {
             p._scrim = tvg_shape_new();
@@ -1556,6 +1576,7 @@ private:
 
     StylesheetList _stylesheets;
     Tvg_Paint background;
+    float[4] backgroundAt; // where it was last put, x, y, w, h: NaNs, so the first paint puts it
 
     float pointerX = 0, pointerY = 0;
     bool heldShift, heldControl, heldAlt, heldMeta;

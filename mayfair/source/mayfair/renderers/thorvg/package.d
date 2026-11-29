@@ -10,3 +10,11 @@ public import thorvg_c;
     (TVG_COLORSPACE_ABGR8888S), drawn as it is each time the canvas is.
 */
 extern (C) Tvg_Result tvg_picture_load_texture(Tvg_Paint picture, void* texture, uint w, uint h, Tvg_Colorspace cs) nothrow @nogc;
+
+/*
+    What the last tvg_canvas_draw changed, after tvg_canvas_sync: up to `max` rectangles of four
+    numbers in `xywh`, x, y, width, height, in the target's pixels. `count` is how many: 0 if
+    nothing changed, -1 if it may have been anything -- the first draw to a target, a cleared one,
+    or an engine that doesn't track it. Mayfair's patch (vendor/patches/thorvg/0008-partial-rendering.patch).
+*/
+extern (C) Tvg_Result tvg_canvas_get_damage(Tvg_Canvas canvas, int* xywh, uint max, int* count) nothrow @nogc;

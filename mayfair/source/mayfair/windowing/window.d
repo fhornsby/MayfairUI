@@ -560,6 +560,7 @@ package(mayfair):
                 return false;
             case SDL_EventType.SDL_EVENT_WINDOW_EXPOSED:
                 needsPresent = true;
+                renderer.exposed();
                 return false;
             case SDL_EventType.SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
                 updateScale(); // it moved to a display with a different scale
@@ -602,6 +603,7 @@ package(mayfair):
             case SDL_EventType.SDL_EVENT_WINDOW_EXPOSED:
             case SDL_EventType.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
                 s.needsPresent = true;
+                s.renderer.exposed();
                 return false;
             case SDL_EventType.SDL_EVENT_WINDOW_MOVED:
                 // Kept on the screen by the window system, somewhere it wasn't put: placed again,

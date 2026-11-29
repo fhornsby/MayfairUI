@@ -300,6 +300,10 @@ public:
         size again without letting go of the ones it has, and they keep the device from ever being
         freed.)
     */
+    /// Every frame's drawn and handed over whole
+    void exposed(){
+    }
+
     void suspend(){
         if (device)
             wgpuDevicePoll(device, true, null); // what's on its way to the window, drawn

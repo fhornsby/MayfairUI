@@ -149,6 +149,8 @@ package:
     enum Placement { beside, at, centre }
     Scene _showingIn;
     Tvg_Paint _layer, _scrim;  // the layer it's drawn in, and a modal one's dimming behind it
+    float[5] _scrimAt;         // where the dimming was last put, x, y, w, h, and how round
+    Tvg_Matrix _layerAt;       // the layer's transform, in a window of its own, as last set
     Widget[] _reachable;       // outside it, but still the pointer's while it's showing: a menu's menu bar
     PopupWindow _window;       // the window of its own it's showing in, if it has one: see PopupWindows
     Widget _focusBefore;       // what had focus when it took it

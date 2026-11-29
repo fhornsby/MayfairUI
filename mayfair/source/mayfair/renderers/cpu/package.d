@@ -30,6 +30,10 @@ private:
     uint stride; // in pixels, not bytes
     uint width, height;
     uint targetWidth, targetHeight; // what ThorVG was last told the buffer's size is
+    bool fresh = true;  // the buffer's new to ThorVG: nothing of the last frame's in it
+    bool whole = true;  // the window's to be handed all of the next frame, not only what changed
+    Tvg_Colorspace colourSpace;
+    uint[] checkCopy;   // MAYFAIR_DAMAGE_CHECK's: the frame as drawn in part, to compare with it drawn whole
 
     /*
         Points ThorVG at the window's current buffer. SDL hands out a new one when the window is
@@ -52,7 +56,6 @@ private:
             return false;
         }
 
-        Tvg_Colorspace colourSpace;
         switch (surface.format) {
             case SDL_PixelFormat.SDL_PIXELFORMAT_XRGB8888:
             case SDL_PixelFormat.SDL_PIXELFORMAT_ARGB8888:
@@ -77,6 +80,7 @@ private:
         stride = surface.pitch / 4;
         targetWidth = width;
         targetHeight = height;
+        fresh = whole = true;
         if (tvg_swcanvas_set_target(_canvas, pixels, stride, width, height, colourSpace) != TVG_RESULT_SUCCESS) {
             logWarning("tvg_swcanvas_set_target failed for %ux%u", width, height);
             return false;
@@ -92,6 +96,17 @@ public:
 
     bool initialise(SDL_Window* window){
         this.window = window;
+        /*
+            On X11, the window's own buffer, put to the window with XShm, a rectangle at a time:
+            only what changed goes. Left to itself SDL makes the buffer a texture, drawn whole
+            through OpenGL every frame. Asked before the first window's buffer is made, unless
+            the user's set it themselves.
+        */
+        import core.stdc.string : strcmp;
+        import sdl.hints : SDL_GetHint, SDL_SetHint, SDL_HINT_FRAMEBUFFER_ACCELERATION;
+        const driver = SDL_GetCurrentVideoDriver();
+        if (driver && strcmp(driver, "x11") == 0 && !SDL_GetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION))
+            SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
         if (tvg_engine_init(SDL_GetNumLogicalCPUCores()) != TVG_RESULT_SUCCESS) {
             logWarning("tvg_engine_init failed");
             return false;
@@ -129,20 +144,128 @@ public:
         return ok;
     }
 
+    /*
+        Only what changed is drawn again. The buffer keeps the last frame, and ThorVG's CPU engine
+        keeps track of what each paint covered when it was last drawn: it clears and redraws only
+        where something changed, and says where that was, so only that's handed to the window.
+    */
     void present(){
         if (!useWindowBuffer())
             return;
         const start = traceNow();
         tvg_canvas_update(_canvas);
-        tvg_canvas_draw(_canvas, true);
+        tvg_canvas_draw(_canvas, fresh); // cleared only when there's nothing of the last frame to keep
+        fresh = false;
         const afterDraw = traceNow();
         // ThorVG rasterises on its worker threads, so this is where the drawing actually gets waited on
         tvg_canvas_sync(_canvas);
         const afterSync = traceNow();
-        SDL_UpdateWindowSurface(window);
-        snapshot(pixels, stride, width, height);
-        trace("cpu   present  update+draw %.2f  sync %.2f  update window %.2f ms",
-              traceMs(start, afterDraw), traceMs(afterDraw, afterSync), traceMs(afterSync, traceNow()));
+
+        enum maxRects = 32;
+        int[maxRects * 4] xywh;
+        int count = -1;
+        tvg_canvas_get_damage(_canvas, xywh.ptr, maxRects, &count);
+        if (count >= 0 && damageCheck)
+            checkDamage(xywh[0 .. count * 4]);
+        if (whole)
+            count = -1;
+        whole = false;
+        SDL_Rect[maxRects] rects;
+        long area;
+        foreach (i; 0 .. count > 0 ? count : 0) {
+            rects[i] = SDL_Rect(xywh[i * 4], xywh[i * 4 + 1], xywh[i * 4 + 2], xywh[i * 4 + 3]);
+            area += cast(long) rects[i].w * rects[i].h;
+        }
+        if (count < 0)
+            SDL_UpdateWindowSurface(window);
+        else if (count > 0)
+            SDL_UpdateWindowSurfaceRects(window, rects.ptr, count);
+        if (count != 0)
+            snapshot(pixels, stride, width, height);
+        trace("cpu   present  update+draw %.2f  sync %.2f  update window %.2f ms  changed %d rects, %.1f%%",
+              traceMs(start, afterDraw), traceMs(afterDraw, afterSync), traceMs(afterSync, traceNow()),
+              count, count < 0 ? 100.0 : 100.0 * area / (cast(double) width * height));
+    }
+
+    /*
+        A developer's check, with MAYFAIR_DAMAGE_CHECK set: each frame drawn in part is drawn again
+        whole, into the same buffer, and the two compared. Where they differ, something changed
+        that ThorVG wasn't told of, or a paint drew outside where it said it would. Says so, with
+        where, on stderr. Slow: it's for running the tests with.
+    */
+    static bool damageCheck() {
+        import core.stdc.stdlib : getenv;
+        static int checking = -1;
+        if (checking < 0)
+            checking = getenv("MAYFAIR_DAMAGE_CHECK") !is null;
+        return checking == 1;
+    }
+
+    void checkDamage(const(int)[] xywh) {
+        import core.stdc.stdlib : realloc;
+        import core.stdc.stdio : fprintf, stderr;
+        const n = width * height;
+        if (checkCopy.length < n) {
+            auto p = cast(uint*) realloc(checkCopy.ptr, n * uint.sizeof);
+            if (!p)
+                return;
+            checkCopy = p[0 .. n];
+        }
+        foreach (y; 0 .. height)
+            checkCopy[y * width .. (y + 1) * width] = pixels[y * stride .. y * stride + width];
+        // Pointed at the same buffer afresh, ThorVG draws all of it
+        tvg_swcanvas_set_target(_canvas, pixels, stride, width, height, colourSpace);
+        tvg_canvas_update(_canvas);
+        tvg_canvas_draw(_canvas, true);
+        tvg_canvas_sync(_canvas);
+        int differ, minX = int.max, minY = int.max, maxX = -1, maxY = -1, most;
+        foreach (int y; 0 .. cast(int) height)
+            foreach (int x; 0 .. cast(int) width) {
+                const a = checkCopy[y * width + x], b = pixels[y * stride + x];
+                if (a == b)
+                    continue;
+                int d;
+                foreach (shift; 0 .. 4) {
+                    shift *= 8;
+                    const da = cast(int)((a >> shift) & 0xFF) - cast(int)((b >> shift) & 0xFF);
+                    d = d > (da < 0 ? -da : da) ? d : (da < 0 ? -da : da);
+                }
+                if (d <= 1)
+                    continue; // rounding, in what's blended
+                ++differ;
+                most = most > d ? most : d;
+                minX = x < minX ? x : minX;
+                minY = y < minY ? y : minY;
+                maxX = x > maxX ? x : maxX;
+                maxY = y > maxY ? y : maxY;
+            }
+        if (differ) {
+            // MAYFAIR_DAMAGE_CHECK=dir writes both frames there, as N-part.png and N-whole.png
+            import core.stdc.stdio : snprintf;
+            import core.stdc.stdlib : getenv;
+            __gshared int shown;
+            version (Posix) {
+                import core.sys.posix.sys.stat : stat, stat_t, S_IFDIR, S_IFMT;
+                const dir = getenv("MAYFAIR_DAMAGE_CHECK");
+                stat_t st;
+                if (stat(dir, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR) {
+                    char[512] path;
+                    snprintf(path.ptr, path.length, "%s/%d-part.png", dir, shown);
+                    snapshotTo(path.ptr, checkCopy.ptr, width, width, height);
+                    snprintf(path.ptr, path.length, "%s/%d-whole.png", dir, shown);
+                    snapshotTo(path.ptr, pixels, stride, width, height);
+                }
+            }
+            fprintf(stderr, "MAYFAIR_DAMAGE_CHECK %d: %d pixels differ, by up to %d, in %d,%d to %d,%d; changed was",
+                    shown++, differ, most, minX, minY, maxX, maxY);
+            for (size_t i = 0; i + 3 < xywh.length; i += 4)
+                fprintf(stderr, " %d,%d %dx%d", xywh[i], xywh[i + 1], xywh[i + 2], xywh[i + 3]);
+            fprintf(stderr, "\n");
+        }
+    }
+
+    void exposed(){
+        whole = true;
     }
 
     /// Its rasteriser is a scanline one with full 8-bit coverage, so there is nothing to buy back.
@@ -155,8 +278,10 @@ public:
         return false;
     }
 
-    /// Nothing outlasts a present to the window: SDL's done with it as it returns
+    /// Nothing outlasts a present to the window: SDL's done with it as it returns. But what's shown
+    /// once it's back is all of the next frame.
     void suspend(){
+        whole = true;
     }
 
     const(char)* name(){
@@ -188,9 +313,14 @@ private struct SDL_SurfaceFields
 */
 package(mayfair) void snapshot(const(uint)* pixels, uint stride, uint w, uint h) nothrow @nogc
 {
-    import core.stdc.stdio : FILE, fclose, fopen, fwrite;
     import core.stdc.stdlib : getenv;
-    const path = getenv("MAYFAIR_SNAPSHOT");
+    snapshotTo(getenv("MAYFAIR_SNAPSHOT"), pixels, stride, w, h);
+}
+
+/// The same, to `path`.
+package(mayfair) void snapshotTo(const(char)* path, const(uint)* pixels, uint stride, uint w, uint h) nothrow @nogc
+{
+    import core.stdc.stdio : FILE, fclose, fopen, fwrite;
     if (!path || !*path || !pixels || !w || !h)
         return;
     auto f = fopen(path, "wb");

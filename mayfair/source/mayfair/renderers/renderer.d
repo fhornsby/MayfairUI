@@ -27,6 +27,10 @@ interface Renderer
     /// Draws the canvas's current scene and shows it in the window.
     void present();
 
+    /// The window system has lost what was shown -- it was uncovered, say: the next present()
+    /// hands the window all of the frame, not only what changed since the last.
+    void exposed();
+
     /*
         The window's about to be hidden: nothing's to reach it until it's shown again and the next
         resize() sets up afresh. A Wayland surface hidden with a frame still on its way to it can't

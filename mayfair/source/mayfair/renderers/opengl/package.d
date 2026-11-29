@@ -162,6 +162,10 @@ public:
     }
 
     /// Nothing outlasts a swap: the driver's done with it as it returns
+    /// Every frame's drawn and handed over whole
+    void exposed(){
+    }
+
     void suspend(){
     }
 
