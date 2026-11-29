@@ -19,6 +19,10 @@ void main(string[] args)
     // own layout, read from gsettings where it's installed, has no maximise button
     import std.process : environment;
     environment["MAYFAIR_BUTTON_LAYOUT"] = ":minimize,maximize,close";
+    // Every frame drawn in part checked against it drawn whole: a test whose differ fails
+    // (see harness.run). MAYFAIR_DAMAGE_CHECK=dir writes the frames that differ there.
+    if (environment.get("MAYFAIR_DAMAGE_CHECK") is null)
+        environment["MAYFAIR_DAMAGE_CHECK"] = "1";
 
     tests.buttons.clicking();
     tests.focus.keyboardDisableRemove();

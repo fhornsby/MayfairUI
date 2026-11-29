@@ -335,6 +335,7 @@ package(mayfair) void compareFrames(const(uint)* part, uint partStride, const(ui
         }
     if (!differ)
         return;
+    mismatches++;
     __gshared int shown;
     version (Posix) {
         import core.sys.posix.sys.stat : stat, stat_t, S_IFDIR, S_IFMT;
@@ -354,6 +355,12 @@ package(mayfair) void compareFrames(const(uint)* part, uint partStride, const(ui
         fprintf(stderr, " %d,%d %dx%d", xywh[i], xywh[i + 1], xywh[i + 2], xywh[i + 3]);
     fprintf(stderr, "\n");
 }
+
+private __gshared size_t mismatches;
+
+/// How many frames drawn in part MAYFAIR_DAMAGE_CHECK has found differ from them drawn whole, so far.
+/// The end-to-end tests fail a test that adds to it.
+size_t damageMismatches() nothrow @nogc { return mismatches; }
 
 /// Whether MAYFAIR_DAMAGE_CHECK is set.
 package(mayfair) bool damageCheck() nothrow @nogc {

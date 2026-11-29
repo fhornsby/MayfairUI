@@ -341,6 +341,8 @@ void run(string name, Widget delegate() build, void delegate(Driver) script)
         return;
     auto d = new Driver;
     const before = failures.length;
+    import mayfair.renderers.cpu : damageMismatches;
+    const mismatchesBefore = damageMismatches();
 
     // Each App's SDL_Quit lets go of D-Bus altogether, so the next one connects afresh: libdbus
     // otherwise keeps the session bus's address for good, and tests.files couldn't point the
@@ -390,6 +392,9 @@ void run(string name, Widget delegate() build, void delegate(Driver) script)
     }
     driver.join();
     SDL_SetEventFilter(null, null);
+    if (damageMismatches() > mismatchesBefore)
+        d.fail(format!"%s frames drawn in part weren't what drawing them whole gives (MAYFAIR_DAMAGE_CHECK, on stderr)"(
+            damageMismatches() - mismatchesBefore));
 
     if (failures.length == before)
     {

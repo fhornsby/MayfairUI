@@ -131,7 +131,7 @@ and adds the toolkit around them.
   button, not the window, and only that part goes to the screen -- on Wayland, the compositor's
   told just that part changed (the CPU renderer puts its frames on the window itself there).
   `MAYFAIR_DAMAGE_CHECK=1` draws each such frame whole as well and says where the two differ;
-  the end-to-end tests run clean with it.
+  the end-to-end tests run with it on, and fail a test whose frames differ.
 - **Themes:** Mayfair's own, and the Oriel desktop's (`mayfair.theme.oriel`): its palette, its
   traffic lights, and frosted-glass sidebars that run up behind the app's own title bar, which
   follows the sidebar as it's resized, hidden and shown (`TitleBar.sidebar`).
