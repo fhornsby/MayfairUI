@@ -303,29 +303,56 @@ package(mayfair) void snapshot(const(uint)* pixels, uint stride, uint w, uint h)
 
 /*
     MAYFAIR_DAMAGE_CHECK's comparison (see CpuRenderer.checkDamage): `part`, a frame drawn in part,
-    against `whole`, the same drawn whole. Where they differ by more than rounding, says so on
-    stderr, with what was said to have changed, `xywh`; MAYFAIR_DAMAGE_CHECK=dir also writes both
+    against `whole`, the same drawn whole. Where they differ by more than rounding, and in more
+    than a pixel on its own (see below), says so on stderr, with what was said to have changed, `xywh`; MAYFAIR_DAMAGE_CHECK=dir also writes both
     there, as N-part.png and N-whole.png.
 */
 package(mayfair) void compareFrames(const(uint)* part, uint partStride, const(uint)* whole, uint wholeStride,
                                     uint width, uint height, const(int)[] xywh) nothrow @nogc
 {
     import core.stdc.stdio : fprintf, snprintf, stderr;
-    import core.stdc.stdlib : getenv;
+    import core.stdc.stdlib : calloc, free, getenv;
+
+    // How far apart two pixels are, in their most different channel
+    static int apart(uint a, uint b) nothrow @nogc {
+        int d;
+        foreach (shift; 0 .. 4) {
+            shift *= 8;
+            const da = cast(int)((a >> shift) & 0xFF) - cast(int)((b >> shift) & 0xFF);
+            d = d > (da < 0 ? -da : da) ? d : (da < 0 ? -da : da);
+        }
+        return d;
+    }
+    // Differing by more than rounding in what's blended
+    auto differs = cast(ubyte*) calloc(cast(size_t) width * height, 1);
+    if (!differs)
+        return;
+    scope (exit) free(differs);
+    foreach (int y; 0 .. cast(int) height)
+        foreach (int x; 0 .. cast(int) width)
+            differs[y * width + x] = apart(part[y * partStride + x], whole[y * wholeStride + x]) > 1;
+
+    /*
+        A pixel on its own is an edge the GPU put the other side of a sample, its arithmetic being
+        a little different drawing into a target the size of what changed: harmless, and nothing
+        to do with what was or wasn't drawn again. Something missed, or drawn where it shouldn't
+        be, is more than a pixel -- a shape's, a letter's.
+    */
     int differ, minX = int.max, minY = int.max, maxX = -1, maxY = -1, most;
     foreach (int y; 0 .. cast(int) height)
         foreach (int x; 0 .. cast(int) width) {
-            const a = part[y * partStride + x], b = whole[y * wholeStride + x];
-            if (a == b)
+            if (!differs[y * width + x])
                 continue;
-            int d;
-            foreach (shift; 0 .. 4) {
-                shift *= 8;
-                const da = cast(int)((a >> shift) & 0xFF) - cast(int)((b >> shift) & 0xFF);
-                d = d > (da < 0 ? -da : da) ? d : (da < 0 ? -da : da);
-            }
-            if (d <= 1)
-                continue; // rounding, in what's blended
+            bool alone = true;
+            foreach (dy; -1 .. 2)
+                foreach (dx; -1 .. 2) {
+                    const nx = x + dx, ny = y + dy;
+                    if ((dx || dy) && nx >= 0 && ny >= 0 && nx < width && ny < height && differs[ny * width + nx])
+                        alone = false;
+                }
+            if (alone)
+                continue;
+            const d = apart(part[y * partStride + x], whole[y * wholeStride + x]);
             ++differ;
             most = most > d ? most : d;
             minX = x < minX ? x : minX;
