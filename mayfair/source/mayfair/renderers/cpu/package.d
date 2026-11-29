@@ -34,12 +34,22 @@ private:
     bool whole = true;  // the window's to be handed all of the next frame, not only what changed
     Tvg_Colorspace colourSpace;
     uint[] checkCopy;   // MAYFAIR_DAMAGE_CHECK's: the frame as drawn in part, to compare with it drawn whole
+    version (Posix) {
+        import mayfair.windowing.wayland.shm : ShmPresenter;
+        ShmPresenter wayland; // on Wayland, the frames put on the window by Mayfair, not SDL
+        bool onWayland;
+    }
 
     /*
         Points ThorVG at the window's current buffer. SDL hands out a new one when the window is
         resized, and may swap buffers between frames, so this runs before every frame as well.
     */
     bool useWindowBuffer(){
+        version (Posix) if (onWayland) {
+            if (!wayland.resize(width, height))
+                return false;
+            return useBuffer(wayland.pixels, width, TVG_COLORSPACE_ARGB8888);
+        }
         auto surface = cast(SDL_SurfaceFields*) SDL_GetWindowSurface(window);
         if (!surface) {
             logWarning("SDL_GetWindowSurface failed: %s", SDL_GetError());
@@ -56,28 +66,33 @@ private:
             return false;
         }
 
+        Tvg_Colorspace cs;
         switch (surface.format) {
             case SDL_PixelFormat.SDL_PIXELFORMAT_XRGB8888:
             case SDL_PixelFormat.SDL_PIXELFORMAT_ARGB8888:
-                colourSpace = TVG_COLORSPACE_ARGB8888;
+                cs = TVG_COLORSPACE_ARGB8888;
                 break;
             case SDL_PixelFormat.SDL_PIXELFORMAT_XBGR8888:
             case SDL_PixelFormat.SDL_PIXELFORMAT_ABGR8888:
-                colourSpace = TVG_COLORSPACE_ABGR8888;
+                cs = TVG_COLORSPACE_ABGR8888;
                 break;
             default:
                 logWarning("Unsupported window buffer format 0x%08x", surface.format);
                 return false;
         }
+        return useBuffer(cast(uint*) surface.pixels, surface.pitch / 4, cs);
+    }
 
+    bool useBuffer(uint* at, uint rowPixels, Tvg_Colorspace cs){
         // Only tell ThorVG when something actually changed; it resets the canvas each time. The
         // size too: a new buffer can be at the old one's address, with the same stride -- a menu's
         // window, made shorter for the next menu -- and drawing the old height into it overruns it.
-        if (pixels is cast(uint*) surface.pixels && stride == surface.pitch / 4
+        if (pixels is at && stride == rowPixels && colourSpace == cs
             && targetWidth == width && targetHeight == height)
             return true;
-        pixels = cast(uint*) surface.pixels;
-        stride = surface.pitch / 4;
+        pixels = at;
+        stride = rowPixels;
+        colourSpace = cs;
         targetWidth = width;
         targetHeight = height;
         fresh = whole = true;
@@ -107,6 +122,13 @@ public:
         const driver = SDL_GetCurrentVideoDriver();
         if (driver && strcmp(driver, "x11") == 0 && !SDL_GetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION))
             SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
+        // On Wayland, buffers of Mayfair's own (see mayfair.windowing.wayland.shm), unless
+        // MAYFAIR_WAYLAND_SHM=0 leaves it to SDL
+        version (Posix) {
+            import core.stdc.stdlib : getenv;
+            const shm = getenv("MAYFAIR_WAYLAND_SHM");
+            onWayland = !(shm && strcmp(shm, "0") == 0) && wayland.open(window);
+        }
         if (tvg_engine_init(SDL_GetNumLogicalCPUCores()) != TVG_RESULT_SUCCESS) {
             logWarning("tvg_engine_init failed");
             return false;
@@ -120,6 +142,10 @@ public:
     }
 
     void release(){
+        version (Posix) {
+            wayland.close();
+            onWayland = false;
+        }
         if (_canvas) {
             tvg_canvas_destroy(_canvas);
             tvg_engine_term();
@@ -176,9 +202,13 @@ public:
             rects[i] = SDL_Rect(xywh[i * 4], xywh[i * 4 + 1], xywh[i * 4 + 2], xywh[i * 4 + 3]);
             area += cast(long) rects[i].w * rects[i].h;
         }
-        if (count < 0)
+        version (Posix) if (onWayland) {
+            static assert(ShmPresenter.Rect.sizeof == SDL_Rect.sizeof);
+            wayland.present(cast(ShmPresenter.Rect[]) rects[0 .. count > 0 ? count : 0], count < 0);
+        }
+        if (count < 0 && !waylandOwn)
             SDL_UpdateWindowSurface(window);
-        else if (count > 0)
+        else if (count > 0 && !waylandOwn)
             SDL_UpdateWindowSurfaceRects(window, rects.ptr, count);
         if (count != 0)
             snapshot(pixels, stride, width, height);
@@ -262,6 +292,12 @@ public:
                 fprintf(stderr, " %d,%d %dx%d", xywh[i], xywh[i + 1], xywh[i + 2], xywh[i + 3]);
             fprintf(stderr, "\n");
         }
+    }
+
+    // Whether the frames go on the window through ShmPresenter, not SDL
+    bool waylandOwn(){
+        version (Posix) return onWayland;
+        else return false;
     }
 
     void exposed(){
