@@ -1,6 +1,8 @@
 module mayfair.widgets.input;
 
 import mayfair.widgets.widget;
+import mayfair.clipboard : ClipboardContent, DataFormat;
+import mayfair.images.image : Image;
 
 /// What happened to the mouse. JavaFX's MouseEvent types.
 enum MouseEventType
@@ -12,6 +14,10 @@ enum MouseEventType
     exited,   /// The pointer moved off a widget. Doesn't bubble either.
     moved,    /// The pointer moved with no button down
     dragged,  /// The pointer moved with a button down. Goes to the widget it went down on.
+    /// The pointer's moved far enough with the primary button down for it to be a drag: the
+    /// moment to start a drag and drop, with Widget.startDragAndDrop. JavaFX's DRAG_DETECTED.
+    /// Goes to the widget it went down on, and bubbles; once per press.
+    dragDetected,
 }
 
 /// JavaFX's MouseButton.
@@ -94,6 +100,9 @@ enum DragEventType
     exited,   /// A drag left a widget, or was dropped or abandoned. Doesn't bubble either.
     over,     /// A drag is over a widget, which says whether it'd take a drop with acceptTransferModes()
     dropped,  /// It was dropped on a widget that accepted it: the dragboard has what was dragged
+    /// To the widget a drag started from, once it's over: transferMode says what the drop did
+    /// -- move, say, and it's to take away what it dragged -- or none, if nothing took it.
+    done,
 }
 
 /// What a drop would do with what's dragged. JavaFX's TransferMode.
@@ -106,27 +115,83 @@ enum TransferMode
 }
 
 /*
-    What's being dragged: JavaFX's Dragboard. Files, by their paths, and text.
+    What's being dragged: JavaFX's Dragboard. What the clipboard can hold -- text, HTML, files, a
+    picture, an app's own format, several at once (see ClipboardContent) -- and how it's shown
+    while it's dragged.
 
-    Dragged from another app -- a file off the desktop -- what's dragged is only known once it's
-    dropped: until then the dragboard is empty, and a widget decides whether to accept a drag by
-    where it is, rather than what it is. (SDL, which Mayfair hears drags through, only says what's
-    dragged when it's dropped.)
+    A drag that starts in the app is given its content where it starts (see
+    Widget.startDragAndDrop), so the widgets it goes over know what it is, and can accept it or
+    not by that. One dragged in from another app -- a file off the desktop -- is only known once
+    it's dropped: until then the dragboard is empty, and a widget decides whether to accept it by
+    where it is, rather than what it is. (SDL, which Mayfair hears those through, only says what's
+    dragged when it's dropped.) Text dropped from another app has its lines joined with \n; SDL
+    leaves out any empty lines.
 */
 final class Dragboard
 {
-    /// The files dragged, by their paths: one or more, or none.
-    const(string)[] files() const nothrow @nogc { return _files; }
-    bool hasFiles() const nothrow @nogc { return _files.length > 0; } /// ditto
+    /// What's dragged, in every format it's there as.
+    const(ClipboardContent) content() const nothrow @nogc { return _content; }
 
-    /// The text dragged, or null. Its lines are joined with \n, whatever it had; SDL leaves out
-    /// any empty lines.
-    string text() const nothrow @nogc { return _text; }
-    bool hasText() const nothrow @nogc { return _text !is null; } /// ditto
+    /// Sets what's dragged, as the drag starts: in as many formats as suit it.
+    void setContent(ClipboardContent content) nothrow @nogc { _content = content ? content : _content; }
+
+    /// Whether it's there as `format`, and its bytes as that: see ClipboardContent.
+    bool has(DataFormat format) const nothrow { return _content.has(format); }
+    const(ubyte)[] get(DataFormat format) const nothrow { return _content.get(format); } /// ditto
+
+    /// What's dragged as files, text, HTML or a picture: see ClipboardContent.
+    string[] files() const { return _content.files; }
+    bool hasFiles() const { return _content.hasFiles; }          /// ditto
+    string text() const { return _content.text; }                /// ditto
+    bool hasText() const { return _content.hasText; }            /// ditto
+    string html() const { return _content.html; }                /// ditto
+    Image image() const { return _content.image; }               /// ditto
+    bool hasImage() const { return _content.hasImage; }          /// ditto
+
+    /// What the drag's source lets a drop do with it: copy it, move it, link to it.
+    const(TransferMode)[] transferModes() const nothrow @nogc { return _modes; }
+
+    /*
+        What follows the pointer while it's dragged: a picture of it, with the pointer `x`, `y`
+        points into it -- where it was pressed, for something picked up -- or any widget, such as
+        a label with what's dragged. Nothing, by default.
+    */
+    void setDragView(Image image, float x = 0, float y = 0)
+    {
+        import mayfair.widgets.imageview : ImageView;
+        setDragView(image ? new ImageView(image) : null, x, y);
+    }
+
+    /// ditto
+    void setDragView(Widget view, float x = 0, float y = 0) nothrow @nogc
+    {
+        _view = view;
+        _viewX = x;
+        _viewY = y;
+    }
 
 package(mayfair):
-    string[] _files;
-    string _text;
+    ClipboardContent _content;
+    TransferMode[] _modes = [TransferMode.copy, TransferMode.move, TransferMode.link];
+    Widget _view;
+    float _viewX = 0, _viewY = 0;
+    string[] _dropFiles;  // dropped from another app, a file at a time
+    string _dropText;
+
+    this() { _content = new ClipboardContent; }
+
+    // From another app: a file, or some text, more of what was dropped
+    void dropFile(string path)
+    {
+        _dropFiles ~= path;
+        _content.putFiles(_dropFiles);
+    }
+
+    void dropText(string text)
+    {
+        _dropText = _dropText is null ? text : _dropText ~ "\n" ~ text;
+        _content.putText(_dropText);
+    }
 }
 
 /*
@@ -155,16 +220,55 @@ struct DragEvent
     float sceneX = 0, sceneY = 0; /// Where the pointer is, in points from the window's top left
     float x = 0, y = 0;           /// The same, from the top left of the widget hearing the event
     Widget target;                /// The widget under the pointer, which it bubbles up from
+    /// The widget the drag started from, or null for one from another app. To tell a drag in
+    /// the app from one from outside, and to find what was dragged: a tab, a row.
+    Widget gestureSource;
     Dragboard dragboard;          /// What's dragged: see Dragboard for when it's known
     TransferMode acceptedTransferMode; /// What an over handler accepted, or none
     bool dropCompleted;           /// Whether a dropped handler said it took the drop
+    bool shift, control, alt, meta; /// The modifier keys held down
     bool consumed;
 
-    /// For an over handler: this widget would take a drop here, in the first of `modes` it can.
+    /*
+        For an over handler: this widget would take a drop here, in the first of `modes` the drag
+        allows (see Dragboard.transferModes). Called with both copy and move, a drag allowing
+        both is moved -- unless Ctrl's held, as file managers do, and then it's copied.
+    */
     void acceptTransferModes(TransferMode[] modes...) nothrow @nogc
     {
-        acceptedTransferMode = modes.length ? modes[0] : TransferMode.none;
+        acceptedTransferMode = TransferMode.none;
+        const allowed = dragboard ? dragboard._modes : null;
+        bool allows(TransferMode m)
+        {
+            if (!allowed.length)
+                return true;
+            foreach (a; allowed)
+                if (a == m)
+                    return true;
+            return false;
+        }
+        bool offered(TransferMode m)
+        {
+            foreach (o; modes)
+                if (o == m)
+                    return true;
+            return false;
+        }
+        if (control && offered(TransferMode.copy) && allows(TransferMode.copy))
+        {
+            acceptedTransferMode = TransferMode.copy;
+            return;
+        }
+        foreach (m; modes)
+            if (allows(m))
+            {
+                acceptedTransferMode = m;
+                return;
+            }
     }
+
+    /// What a drop does, or did: what was accepted where it is, or, for done, what the drop did.
+    TransferMode transferMode() const nothrow @nogc { return acceptedTransferMode; }
 
     /// Whether a drop here was accepted.
     bool isAccepted() const nothrow @nogc { return acceptedTransferMode != TransferMode.none; }

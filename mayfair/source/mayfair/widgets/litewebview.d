@@ -382,6 +382,8 @@ private:
             bool changed;
             final switch (event.type)
             {
+            case MouseEventType.dragDetected:
+                break;
             case MouseEventType.moved, MouseEventType.dragged:
                 changed = doc.mouseMoved(event.x, event.y);
                 break;

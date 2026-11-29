@@ -1,7 +1,8 @@
 module mayfair.pdf.view;
 
 import std.math : abs, ceil, floor, pow, round;
-import mayfair.clipboard : Clipboard;
+import mayfair.clipboard : Clipboard, ClipboardContent;
+import mayfair.images.image : Image;
 import mayfair.accessibility : AccessibleRole;
 import mayfair.layout;
 import mayfair.pdf.annotation;
@@ -43,8 +44,8 @@ import mayfair.widgets;
     with it), in `markupStyle`. With the select tool, an annotation's selected by clicking it --
     moved by dragging, stretched by its handles, deleted with Delete -- and its text edited by
     double-clicking, which onEditAnnotation hears, for the app to show an editor. The region tool
-    drags out a rectangle, to crop to. Form fields are filled in, the keyboard going to the field
-    with focus.
+    drags out a rectangle, to crop to or copy as a picture (copyRegion; Ctrl+C). Form fields are
+    filled in, the keyboard going to the field with focus.
 
     It's a ScrollPane: what's round the pages is its background, which can be styled.
 */
@@ -313,6 +314,22 @@ public:
         pages.overlayChanged();
     }
 
+    /*
+        Puts the region dragged out on the clipboard as a picture, a PNG: rendered at `scale`
+        pixels a point -- twice the page's size, by default, sharp enough to paste into a document
+        -- once the PDF thread has rendered it. `done` hears when it's there.
+    */
+    void copyRegion(float scale = 2, void delegate() done = null)
+    {
+        if (_region.page < 0 || !_document || _region.rect.empty)
+            return;
+        _document.render(_region.page, _region.rect, scale, 0, PdfPriority.visible, (PdfBitmap b) {
+            Clipboard.content = new ClipboardContent().putImage(imageOf(b));
+            if (done)
+                done();
+        });
+    }
+
     /// Crops the page the region's on -- or `pages`, if given -- to it.
     void cropToRegion(const int[] pagesToCrop = null)
     {
@@ -375,6 +392,8 @@ protected:
             const c = event.code;
             if (ctrl && c == KeyCode.c && _hasSelection)
                 copySelection();
+            else if (ctrl && c == KeyCode.c && _region.page >= 0)
+                copyRegion();
             else if (ctrl && c == KeyCode.a && !event.shift)
                 selectAll();
             else if (ctrl && (c == cast(KeyCode) '=' || c == cast(KeyCode) '+'))
@@ -2394,4 +2413,20 @@ extern (C) YGSize measurePages(YGNodeConstRef node, float width, YGMeasureMode w
 {
     auto self = cast(PdfPages) YGNodeGetContext(node);
     return self ? YGSize(self.contentWidth, self.contentHeight) : YGSize(0, 0);
+}
+
+/// A rendering as an Image: its premultiplied 0xAARRGGBB pixels as the straight RGBA a PNG has.
+Image imageOf(const PdfBitmap b)
+{
+    auto rgba = new ubyte[b.width * b.height * 4];
+    foreach (i, px; b.pixels[0 .. b.width * b.height])
+    {
+        const a = px >> 24;
+        uint unmul(uint c) { return a == 0 ? 0 : a == 255 ? c : (c * 255 + a / 2) / a; }
+        rgba[i * 4 + 0] = cast(ubyte) unmul((px >> 16) & 0xFF);
+        rgba[i * 4 + 1] = cast(ubyte) unmul((px >> 8) & 0xFF);
+        rgba[i * 4 + 2] = cast(ubyte) unmul(px & 0xFF);
+        rgba[i * 4 + 3] = cast(ubyte) a;
+    }
+    return Image.fromPixels(b.width, b.height, rgba);
 }

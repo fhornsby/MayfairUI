@@ -312,3 +312,70 @@ void bigWrapped()
         });
     });
 }
+
+/// Text dragged: the selection, pressed and dragged, moved where it's let go -- in the view, as
+/// one step to undo, or to another -- copied with Ctrl; and a press in it that doesn't move, a click.
+void draggingText()
+{
+    TextView view, other;
+    TextBuffer buffer, otherBuffer;
+    run("text view: dragging text", {
+        buffer = new TextBuffer("one two three");
+        otherBuffer = new TextBuffer("other: ");
+        view = new TextView(buffer).prefSize(400, 100);
+        other = new TextView(otherBuffer).prefSize(400, 100);
+        return cast(Widget) new Column().padding(16).spacing(16).fillWidth(false).add(view).add(other);
+    }, (Driver d) {
+        Bounds inIt, end;
+        void drag(Bounds from, float toX, float toY)
+        {
+            d.press(from.centreX, from.centreY);
+            d.move(from.centreX + 8, from.centreY);
+            d.move(toX, toY);
+            d.release(toX, toY);
+        }
+        d.ui({
+            view.select(TextPosition(0, 4), TextPosition(0, 7));
+            inIt = view.rectInScene(TextPosition(0, 5));
+            end = view.rectInScene(TextPosition(0, 13));
+        });
+        drag(inIt, end.minX + 2, end.centreY);
+        d.ui({
+            d.expect(buffer.text, "one  threetwo", "moved to the end");
+            d.expect(view.selectedText, "two", "and selected there");
+            view.undo();
+            d.expect(buffer.text, "one two three", "undone as one");
+        });
+
+        // With Ctrl: copied
+        d.ui({ view.select(TextPosition(0, 4), TextPosition(0, 7)); inIt = view.rectInScene(TextPosition(0, 5)); });
+        d.press(inIt.centreX, inIt.centreY);
+        d.move(inIt.centreX + 8, inIt.centreY);
+        d.hold(SDL_Keymod.KMOD_LCTRL);
+        d.move(end.minX + 2, end.centreY);
+        d.release(end.minX + 2, end.centreY);
+        d.hold(SDL_Keymod.KMOD_NONE);
+        d.ui({ d.expect(buffer.text, "one two threetwo", "Ctrl: copied"); view.undo(); });
+
+        // Into the other view: moved out of this one
+        Bounds there;
+        d.ui({
+            view.select(TextPosition(0, 4), TextPosition(0, 7));
+            inIt = view.rectInScene(TextPosition(0, 5));
+            there = other.rectInScene(TextPosition(0, 7));
+        });
+        drag(inIt, there.minX + 2, there.centreY);
+        d.ui({
+            d.expect(otherBuffer.text, "other: two", "dropped in the other");
+            d.expect(buffer.text, "one  three", "and gone from here");
+        });
+
+        // A press in the selection that doesn't move: the caret there
+        d.ui({ buffer.setText("one two three"); view.select(TextPosition(0, 4), TextPosition(0, 7)); inIt = view.rectInScene(TextPosition(0, 5)); });
+        d.click(inIt.minX + 1, inIt.centreY);
+        d.ui({
+            d.check(!view.hasSelection, "a click in the selection: no selection");
+            d.expect(view.caretPosition, TextPosition(0, 5));
+        });
+    });
+}

@@ -1,5 +1,6 @@
 module tests.dragdrop;
 
+import std.algorithm : canFind;
 import std.format : format;
 import harness;
 import mayfair;
@@ -111,3 +112,137 @@ void dropping()
         });
     });
 }
+
+/*
+    A drag and drop in the app: started from a widget once a press moves far enough, its content
+    known to what it's dragged over, a picture of it following the pointer, dropped where it's
+    accepted, and the source told what the drop did. Ctrl makes a move a copy; Escape abandons it;
+    let go where nothing takes it and nothing's dropped.
+*/
+void inApp()
+{
+    Label source, zone, refuser;
+    Column root;
+    string[] happened;      // the zone's events
+    string[] refuserHeard;
+    TransferMode[] done;    // what the source heard it did, each drag
+    string dropped;
+    Widget heardSource;
+    int clicks, detected;
+    run("drag and drop: in the app", {
+        root = new Column().padding(16).spacing(16).fillWidth(false);
+        source = new Label("apple").prefSize(120, 40);
+        zone = new Label("Fruit bowl").prefSize(200, 80);
+        refuser = new Label("Not fruit").prefSize(200, 80);
+        source.onDragDetected((ref MouseEvent e) {
+            detected++;
+            auto board = source.startDragAndDrop(TransferMode.move, TransferMode.copy);
+            board.setContent(new ClipboardContent().putText("apple").put(DataFormat("application/x-fruit"), "1"));
+            board.setDragView(new Label("an apple"), 4, 4);
+            e.consume();
+        });
+        source.onDragDone((ref DragEvent e) { done ~= e.transferMode; });
+        source.onMouseClicked((ref MouseEvent e) { clicks++; });
+        zone.onDragEntered((ref e) { happened ~= "entered"; })
+            .onDragExited((ref e) { happened ~= "exited"; })
+            .onDragOver((ref DragEvent e) {
+                // Known as it's dragged over, unlike a drag from another app
+                happened ~= "over:" ~ e.dragboard.text;
+                heardSource = e.gestureSource;
+                if (e.dragboard.has(DataFormat("application/x-fruit")))
+                    e.acceptTransferModes(TransferMode.move, TransferMode.copy);
+                e.consume();
+            })
+            .onDragDropped((ref DragEvent e) {
+                dropped = e.dragboard.text;
+                happened ~= "dropped";
+                e.setDropCompleted(true);
+                e.consume();
+            });
+        refuser.onDragOver((ref DragEvent e) { refuserHeard ~= "over"; e.consume(); })
+               .onDragDropped((ref DragEvent e) { refuserHeard ~= "dropped"; });
+        root.add(source).add(zone).add(refuser);
+        return cast(Widget) root;
+    }, (Driver d) {
+        Bounds s, z, r;
+        d.ui({ s = source.boundsInScene; z = zone.boundsInScene; r = refuser.boundsInScene; });
+
+        // Pressed and moved a little: not yet a drag
+        d.press(s.centreX, s.centreY);
+        d.move(s.centreX + 2, s.centreY + 1);
+        d.ui({ d.expect(detected, 0, "a small movement isn't a drag"); });
+        d.move(s.centreX + 10, s.centreY + 4);
+        d.ui({
+            d.expect(detected, 1, "far enough: detected");
+            d.check(source.scene.draggingInApp, "and dragging");
+            const popups = source.scene.showingPopups;
+            d.check(popups.length == 1 && (cast(Popup) popups[0]).styleClass.contains("drag-view"), "what's dragged follows the pointer");
+        });
+        // Over what won't take it, then over what will: known as it's dragged
+        d.move(r.centreX, r.centreY);
+        d.ui({ d.expect(refuserHeard, ["over"], "the refuser asked"); });
+        d.move(z.centreX, z.centreY);
+        d.ui({
+            d.expect(happened, ["entered", "over:apple"], "over the zone, its content known");
+            d.check(heardSource is source, "and where it came from");
+            d.check(zone.draggedOver, ":drag-over");
+            const v = source.scene.showingPopups[0].boundsInScene;
+            d.check(abs(v.minX - (z.centreX - 4)) < 1.5f && abs(v.minY - (z.centreY - 4)) < 1.5f,
+                    format!"the picture by the pointer: %s, the pointer at %s, %s"(v, z.centreX, z.centreY));
+        });
+        d.release(z.centreX, z.centreY);
+        d.ui({
+            d.expect(dropped, "apple", "dropped");
+            d.expect(happened[$ - 3 .. $], ["over:apple", "dropped", "exited"]);
+            d.expect(done, [TransferMode.move], "the source told it was moved: the first of the zone's the source allows");
+            d.expect(clicks, 0, "dragging isn't clicking");
+            d.check(!source.scene.draggingInApp && !source.scene.showingPopups.length, "over, and the picture gone");
+            d.check(!zone.draggedOver, "nothing dragged over");
+        });
+
+        // With Ctrl held, copied
+        d.press(s.centreX, s.centreY);
+        d.move(s.centreX + 10, s.centreY);
+        d.hold(SDL_Keymod.KMOD_LCTRL);
+        d.move(z.centreX, z.centreY);
+        d.release(z.centreX, z.centreY);
+        d.hold(SDL_Keymod.KMOD_NONE);
+        d.ui({ d.expect(done[$ - 1], TransferMode.copy, "Ctrl: copied"); });
+
+        // Let go over what refuses it: nothing dropped, and the source told so
+        d.press(s.centreX, s.centreY);
+        d.move(s.centreX + 10, s.centreY);
+        d.move(r.centreX, r.centreY);
+        d.release(r.centreX, r.centreY);
+        d.ui({
+            d.expect(done[$ - 1], TransferMode.none, "refused: nothing done");
+            d.check(refuserHeard.length && refuserHeard[$ - 1] != "dropped", "and nothing dropped there");
+        });
+
+        // Escape: abandoned, over the zone or not
+        const drops = happened.length;
+        d.press(s.centreX, s.centreY);
+        d.move(s.centreX + 10, s.centreY);
+        d.move(z.centreX, z.centreY);
+        d.key(SDL_Keycode.SDLK_ESCAPE);
+        d.ui({
+            d.expect(done[$ - 1], TransferMode.none, "Escape: abandoned");
+            d.check(!source.scene.draggingInApp, "and over");
+        });
+        d.release(z.centreX, z.centreY);
+        d.ui({
+            d.check(happened[drops .. $] == ["entered", "over:apple", "exited"], format!"nothing dropped: %s"(happened[drops .. $]));
+            d.expect(clicks, 0, "nor clicked");
+        });
+
+        // A press that moves on something that doesn't drag is still clicked, as before
+        int zoneClicks;
+        d.ui({ zone.onMouseClicked((ref MouseEvent e) { zoneClicks++; }); });
+        d.press(z.centreX, z.centreY);
+        d.move(z.centreX + 20, z.centreY);
+        d.release(z.centreX + 20, z.centreY);
+        d.ui({ d.expect(zoneClicks, 1, "a drag that isn't a drag and drop: still a click"); });
+    });
+}
+
+private float abs(float v) { return v < 0 ? -v : v; }

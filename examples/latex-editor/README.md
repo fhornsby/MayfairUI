@@ -13,7 +13,11 @@ right, side by side in a `SplitPane` whose dividers are dragged to share out the
   opened again at start-up. Where the desktop has no folder chooser to show (no
   xdg-desktop-portal and no zenity), it asks for the folder's path instead.
 - **Files:** the project's folder, in a tree, with buttons to make a file or a folder.
-- **Editor:** a tab for each file open, highlighted as LaTeX by mayfair-code. Errors and warnings
+  - Drag a file or folder onto a folder to move it there, or with Ctrl held, to copy it. Files
+    open in tabs follow it.
+  - Files dragged in from a file manager are copied into the folder they're dropped on.
+- **Editor:** a tab for each file open, highlighted as LaTeX by mayfair-code, with long lines
+  wrapped. Errors and warnings
   from the last compile are underlined at their lines, with a dot beside each.
 - **Compiling:** with the TeX that's installed: latexmk where it is, which runs BibTeX or Biber
   and reruns as references need, or else pdfLaTeX twice. XeLaTeX and LuaLaTeX can be chosen in
@@ -91,12 +95,11 @@ others, and reads on its own.
 
 ## Not done yet
 
-- **Long lines aren't wrapped:** Mayfair's TextView scrolls sideways instead, and LaTeX's
-  paragraphs are long lines. Overleaf wraps them.
 - **Showing the PDF's place:** Show in PDF scrolls to the place, but doesn't flash it.
 - **The engine choice:** it isn't remembered, and nor is which file's the main one; there's no
   way to choose another main file yet.
-- **Files:** no renaming, moving or deleting in the tree, and no images shown.
+- **Files:** no renaming or deleting in the tree, and no images shown. Moving a file that other
+  files `\input` doesn't change their `\input`s.
 - **Tests:** none of its own yet. It was tried by hand on Xvfb with TeX Live 2023:
   - compiling, including the errors in a second file;
   - SyncTeX both ways;

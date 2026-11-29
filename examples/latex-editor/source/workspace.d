@@ -74,6 +74,7 @@ public:
         preview.useCompile(commands.compile);
 
         files.onOpen = (string path) { open(path); };
+        files.onMoved = (string from, string to) { moved(from, to); };
         files.onOpenFolder = { chooseProject(); };
         preview.onAutoChanged = (bool on) { autoCompile = on; };
         preview.onEngineChanged = (Engine e) { compiler.engine = e; compile(); };
@@ -438,6 +439,30 @@ private:
             .addButton(tr!"cancel", null, ButtonKind.cancel)
             .addButton(tr!"save", { if (write(d)) then(); }, ButtonKind.default_)
             .show(split);
+    }
+
+    // A file or folder moved in the tree: what's open from it saves where it is now, and the
+    // main file's followed
+    void moved(string from, string to)
+    {
+        import std.algorithm : startsWith;
+        string follow(string path)
+        {
+            if (path == from || path.startsWith(from ~ "/"))
+                return to ~ path[from.length .. $];
+            return path;
+        }
+        foreach (d; documents)
+        {
+            d.path = follow(d.path);
+            d.showName();
+        }
+        if (project && project.mainFile)
+        {
+            project.mainFile = follow(project.mainFile);
+            mainLabel.setText(tr!"main_file"(project.relative(project.mainFile)));
+        }
+        showStatus();
     }
 
     void showStatus()

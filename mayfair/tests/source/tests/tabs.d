@@ -145,3 +145,58 @@ void navigationLists()
         d.ui({ d.expect(list.selectedIndex, 2, "End, then Up"); });
     });
 }
+
+/// Tabs dragged into another order: along the bar as the pointer goes, staying there when let
+/// go, back where they were on Escape; and not at all unless the pane says they can be.
+void reordering()
+{
+    TabPane pane;
+    Tab a, b, c;
+    run("tabs: dragged into another order", {
+        pane = new TabPane().tabDragPolicy(TabDragPolicy.reorder).prefSize(500, 200);
+        a = new Tab("Alpha", new Label("a"));
+        b = new Tab("Beta", new Label("b"));
+        c = new Tab("Gamma", new Label("c"));
+        pane.add(a).add(b).add(c);
+        return cast(Widget) new Column().padding(16).fillWidth(false).add(pane);
+    }, (Driver d) {
+        string order()
+        {
+            string s;
+            foreach (t; pane.tabs)
+                s ~= t.text[0];
+            return s;
+        }
+        Bounds ha, hc;
+        d.ui({ ha = headersOf(pane)[0].boundsInScene; hc = headersOf(pane)[2].boundsInScene; });
+        d.press(ha.centreX, ha.centreY);
+        d.move(ha.centreX + 10, ha.centreY);
+        d.ui({ d.check(pane.selectedTab is a, "picked up: shown"); });
+        d.move(hc.maxX - 2, hc.centreY);
+        d.ui({ d.expect(order, "BGA", "dragged to the end: there as it goes"); });
+        d.release(hc.maxX - 2, hc.centreY);
+        d.ui({
+            d.expect(order, "BGA", "and stays there");
+            d.check(pane.selectedTab is a && pane.selectedIndex == 2, "still the one shown, at its new place");
+        });
+
+        // Escape: back where it was
+        Bounds hb;
+        d.ui({ hb = headersOf(pane)[0].boundsInScene; });
+        d.press(hb.centreX, hb.centreY);
+        d.move(hb.centreX + 10, hb.centreY);
+        d.ui({ hb = headersOf(pane)[1].boundsInScene; });
+        d.move(hb.maxX - 2, hb.centreY);
+        d.ui({ d.expect(order, "GBA", "Beta along one"); });
+        d.key(SDL_Keycode.SDLK_ESCAPE);
+        d.release(hb.maxX - 2, hb.centreY);
+        d.ui({ d.expect(order, "BGA", "Escape: back"); });
+
+        // Fixed: a drag's only a click
+        d.ui({ pane.setTabDragPolicy(TabDragPolicy.fixed); ha = headersOf(pane)[2].boundsInScene; hb = headersOf(pane)[0].boundsInScene; });
+        d.press(hb.centreX, hb.centreY);
+        d.move(ha.centreX, ha.centreY);
+        d.release(ha.centreX, ha.centreY);
+        d.ui({ d.expect(order, "BGA", "fixed: not moved"); });
+    });
+}

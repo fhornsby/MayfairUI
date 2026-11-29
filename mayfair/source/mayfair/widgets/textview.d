@@ -2086,6 +2086,15 @@ protected:
                     event.consume();
                     return;
                 }
+                // A press in the selection may be the start of dragging it: it's left as it is
+                // until that's known (see dragDetected and released)
+                if (event.clickCount == 1 && !event.shift && v.hasSelection
+                    && at >= v.selectionStart && at < v.selectionEnd)
+                {
+                    pressedInSelection = true;
+                    event.consume();
+                    return;
+                }
                 selecting = true;
                 v._buffer.breakMerging();
                 if (event.clickCount >= 3)
@@ -2106,6 +2115,11 @@ protected:
                     unit = 0;
                     v.select(event.shift ? v._anchor : at, at);
                 }
+                event.consume();
+                break;
+            case MouseEventType.dragDetected:
+                if (pressedInSelection)
+                    startDraggingText();
                 event.consume();
                 break;
             case MouseEventType.dragged:
@@ -2131,6 +2145,14 @@ protected:
                 event.consume();
                 break;
             case MouseEventType.released:
+                if (pressedInSelection)
+                {
+                    // Pressed in the selection and let go without dragging it: a click there
+                    pressedInSelection = false;
+                    if (event.button == MouseButton.primary)
+                        v.placeCaret(at);
+                    break;
+                }
                 // Where it's let go of counts, wherever it last moved to
                 if (selecting && unit == 0 && event.button == MouseButton.primary && at != v._caretPosition)
                     v.select(v._anchor, at);
@@ -2156,9 +2178,128 @@ protected:
         }
     }
 
+    /*
+        Text dragged and dropped: the selection dragged from here, by a press in it that moves --
+        moved, or with Ctrl copied, to wherever it's dropped -- and text dropped here, from here,
+        another widget or another app, where the pointer is. A caret shows where while it's over.
+    */
+    override void handleDrag(ref DragEvent event)
+    {
+        auto v = view;
+        switch (event.type)
+        {
+            case DragEventType.over:
+            {
+                const fromHere = event.gestureSource is this;
+                // From another app, what's dragged is only known when it's dropped: taken on trust
+                if (!v._editable || (event.gestureSource && !event.dragboard.hasText))
+                    break;
+                const at = v.positionAt(event.x, event.y);
+                if (fromHere && draggedFrom && at > draggedFrom.position && at < draggedTo.position)
+                {
+                    showDrop(false); // into what's dragged: nowhere
+                    event.consume();
+                    break;
+                }
+                dropAt = at;
+                showDrop(true);
+                scrollNearEdge(event.y);
+                event.acceptTransferModes(TransferMode.move, TransferMode.copy);
+                event.consume();
+                break;
+            }
+            case DragEventType.exited:
+                if (event.target is this)
+                    showDrop(false);
+                break;
+            case DragEventType.dropped:
+            {
+                showDrop(false);
+                const text = event.dragboard.text;
+                if (!v._editable || text is null)
+                    break;
+                auto b = v._buffer;
+                b.breakMerging();
+                b.beginUserAction();
+                auto target = b.createMark(v.positionAt(event.x, event.y));
+                if (event.gestureSource is this && draggedFrom && event.transferMode == TransferMode.move)
+                {
+                    // Moved within the view: taken out and put in, as one step to undo
+                    b.remove(draggedFrom.position, draggedTo.position);
+                    movedHere = true;
+                }
+                const from = target.position;
+                const end = b.insert(from, text);
+                b.deleteMark(target);
+                b.endUserAction();
+                v.select(from, end);
+                v.requestFocus();
+                event.setDropCompleted(true);
+                event.consume();
+                break;
+            }
+            case DragEventType.done:
+                if (event.gestureSource !is this)
+                    break;
+                // Moved somewhere else: gone from here
+                if (event.transferMode == TransferMode.move && !movedHere && v._editable && draggedFrom)
+                    v._buffer.remove(draggedFrom.position, draggedTo.position);
+                if (draggedFrom)
+                {
+                    v._buffer.deleteMark(draggedFrom);
+                    v._buffer.deleteMark(draggedTo);
+                }
+                draggedFrom = draggedTo = null;
+                movedHere = pressedInSelection = false;
+                break;
+            default:
+                break;
+        }
+    }
+
 private:
     Tvg_Paint under, holder, over, caret;
     TextImage composedText;
+    bool pressedInSelection; // a press in the selection, not yet a drag or a click
+    TextMark draggedFrom, draggedTo; // the text being dragged from here, as edits move it
+    bool movedHere;          // dropped back in this view, moved: done needn't take it out
+    bool dropShown;          // a drop's caret showing, at dropAt
+    TextPosition dropAt;
+
+    void startDraggingText()
+    {
+        auto v = view;
+        auto board = v._editable ? startDragAndDrop(TransferMode.copy, TransferMode.move)
+                                 : startDragAndDrop(TransferMode.copy);
+        if (!board)
+            return;
+        board.setContent(new ClipboardContent().putText(v.selectedText));
+        draggedFrom = v._buffer.createMark(v.selectionStart);
+        draggedTo = v._buffer.createMark(v.selectionEnd, true);
+        movedHere = false;
+    }
+
+    void showDrop(bool on)
+    {
+        if (!on && !dropShown)
+            return;
+        dropShown = on;
+        decorationsStale = true;
+        requestUpdate();
+    }
+
+    // Dragged near the top or bottom of the view: scrolled on, for somewhere out of sight
+    void scrollNearEdge(float y)
+    {
+        const vp = view.pane.viewportBounds, lh = view.lineH;
+        float by = 0;
+        if (y < vp.minY + lh)
+            by = -lh;
+        else if (y > vp.maxY - lh)
+            by = lh;
+        if (by != 0)
+            view.pane.scrollTo(vp.minX, vp.minY + by);
+    }
     float contentWidth = 0, contentHeight = 0;
     float wrappedFor = 0;   // the view's width, as the lines were last wrapped for it
     int lastFirst = int.max, lastLast = -1;
@@ -2393,6 +2534,14 @@ private:
               });
             }
         tvg_shape_set_stroke_color(over, underlineColour.r, underlineColour.g, underlineColour.b, anyOver ? underlineColour.a : 0);
+
+        // Where something dragged over would be dropped
+        if (dropShown)
+        {
+            float dx, dy;
+            v.where(dropAt, dx, dy);
+            box(v._caretFill, dx - 1, dy + 1, 2, lh - 2, 0);
+        }
 
         // The caret, or what an input method's composing there
         const at = v._caretPosition;

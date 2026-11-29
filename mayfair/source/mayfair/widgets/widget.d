@@ -193,6 +193,36 @@ public:
     }
 
     /*
+        Moves `child`, one of this widget's, to `index` among them, without taking it out: it
+        keeps its shapes, hover, press and focus -- a tab dragged along its strip, still being
+        dragged. What's drawn over what doesn't change, which only matters for children that
+        overlap.
+    */
+    package(mayfair) final void moveChild(Widget child, size_t index)
+    {
+        size_t at = size_t.max;
+        foreach (i, c; _children)
+            if (c is child)
+                at = i;
+        if (at == size_t.max)
+            return;
+        auto rest = _children[0 .. at] ~ _children[at + 1 .. $];
+        if (index > rest.length)
+            index = rest.length;
+        if (index == at)
+            return;
+        _children = rest[0 .. index] ~ child ~ rest[index .. $];
+        if (child.cellNode)
+            childLayoutChanged();
+        else
+        {
+            YGNodeRemoveChild(node, child.node);
+            YGNodeInsertChild(node, child.node, index);
+        }
+        invalidateAccessible();
+    }
+
+    /*
         Takes `child` out from below this widget, and everything below it with it. It keeps its
         node, its children and its handlers, so it can be added again, here or anywhere else; what
         it loses is its shapes, and any hover, press or focus it had.
@@ -375,6 +405,41 @@ public:
     final This onDragOver(this This)(DragHandler handler) { setOnDragOver(handler); return cast(This) this; }
     final void setOnDragDropped(DragHandler handler) nothrow @nogc { dragHandlers[DragEventType.dropped] = handler; }
     final This onDragDropped(this This)(DragHandler handler) { setOnDragDropped(handler); return cast(This) this; }
+
+    /*
+        Dragging from this widget, within the app: JavaFX's. When a press on it moves far enough
+        to be a drag, it hears dragDetected; to drag something, start a drag and drop there, and
+        put what's dragged on the dragboard it gives. Once it's dropped, or abandoned, it hears
+        done, saying what the drop did -- move, say, and it's to take away what was dragged.
+
+            row.onDragDetected((ref MouseEvent e) {
+                auto board = row.startDragAndDrop(TransferMode.move);
+                board.setContent(new ClipboardContent().putText(item.name));
+                board.setDragView(new Label(item.name));
+                e.consume();
+            });
+            row.onDragDone((ref DragEvent e) {
+                if (e.transferMode == TransferMode.move)
+                    items.remove(item);
+            });
+
+        Where it can be dropped is up to the widgets it's dragged over: see setOnDragOver.
+    */
+    final void setOnDragDetected(MouseHandler handler) nothrow @nogc { on(MouseEventType.dragDetected, handler); }
+    final This onDragDetected(this This)(MouseHandler handler) { on(MouseEventType.dragDetected, handler); return cast(This) this; } /// ditto
+    final void setOnDragDone(DragHandler handler) nothrow @nogc { dragHandlers[DragEventType.done] = handler; } /// ditto
+    final This onDragDone(this This)(DragHandler handler) { setOnDragDone(handler); return cast(This) this; } /// ditto
+
+    /*
+        Starts a drag and drop from this widget, letting a drop do any of `modes` with what's
+        dragged (all three, given none), and gives the dragboard to put it on. Only while a
+        dragDetected is going out -- from an onDragDetected handler, or handleMouse hearing one --
+        and only once for it: null otherwise.
+    */
+    final Dragboard startDragAndDrop(TransferMode[] modes...)
+    {
+        return scene ? scene.beginDragAndDrop(this, modes) : null;
+    }
 
     /*
         Appearance: JavaFX's Region background and border, and Node opacity and scale. Mostly set

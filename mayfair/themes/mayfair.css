@@ -886,3 +886,8 @@
 .window-button .icon {
     icon-size: 14;
 }
+
+/* What follows the pointer through a drag and drop: see Dragboard.setDragView */
+.drag-view {
+    opacity: 0.85;
+}

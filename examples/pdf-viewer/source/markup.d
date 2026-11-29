@@ -35,7 +35,7 @@ final class MarkupBar : Row
         styleClass.add("markup-bar"); // styled by the viewer's stylesheet: a strip of the page
 
         tool(PdfTool.select, svgIcon(selectTextIcon), "Select text and annotations");
-        tool(PdfTool.region, svgIcon(regionIcon), "Select a region, to crop to");
+        tool(PdfTool.region, svgIcon(regionIcon), "Select a region, to crop to or copy as a picture (Ctrl+C)");
         add(gap());
         tool(PdfTool.highlight, svgIcon(highlighterIcon), "Highlight text");
         tool(PdfTool.underline, new Icon("format-text-underline-symbolic"), "Underline text");

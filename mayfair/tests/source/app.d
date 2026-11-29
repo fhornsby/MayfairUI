@@ -2,7 +2,7 @@ import core.stdc.stdlib : exit;
 import std.format : format;
 import std.stdio : writefln;
 import harness;
-static import tests.buttons, tests.focus, tests.textinput, tests.textfield, tests.properties, tests.scrolling, tests.styling, tests.wrapping, tests.toggles, tests.controls, tests.images, tests.containers, tests.gallery, tests.tabs, tests.popups, tests.lists, tests.titlebar, tests.files, tests.canvas, tests.web, tests.strings, tests.subpixel, tests.windows, tests.notifications, tests.dragdrop, tests.gpuview, tests.textview, tests.splitpane, tests.actions;
+static import tests.buttons, tests.focus, tests.textinput, tests.textfield, tests.properties, tests.scrolling, tests.styling, tests.wrapping, tests.toggles, tests.controls, tests.images, tests.containers, tests.gallery, tests.tabs, tests.popups, tests.lists, tests.titlebar, tests.files, tests.canvas, tests.web, tests.strings, tests.subpixel, tests.windows, tests.notifications, tests.dragdrop, tests.gpuview, tests.textview, tests.splitpane, tests.actions, tests.clipboard;
 
 /*
     Runs every end-to-end test, one window at a time, and exits non-zero if any failed.
@@ -73,6 +73,7 @@ void main(string[] args)
     tests.containers.grids();
     tests.tabs.tabPanes();
     tests.tabs.navigationLists();
+    tests.tabs.reordering();
     tests.popups.placing();
     tests.popups.menus();
     tests.popups.menuBars();
@@ -85,6 +86,8 @@ void main(string[] args)
     tests.files.fileChoosers();
     tests.notifications.desktopNotifications();
     tests.dragdrop.dropping();
+    tests.dragdrop.inApp();
+    tests.clipboard.formats();
     tests.lists.listViews();
     tests.lists.tableViews();
     tests.lists.tableCopying();
@@ -99,6 +102,7 @@ void main(string[] args)
     tests.textview.bigFile();
     tests.textview.wrapping();
     tests.textview.bigWrapped();
+    tests.textview.draggingText();
     tests.windows.secondWindow();
     tests.windows.modalWindow();
     tests.windows.minimumSize();

@@ -65,6 +65,27 @@ public:
         return image;
     }
 
+    /*
+        An image from pixels: `width` by `height` of them, as rows of RGBA, straight alpha, top
+        first. It's kept as a PNG, as an image is kept as its file: what goes on the clipboard or
+        a drag for other apps to read. Its size is known at once.
+    */
+    static Image fromPixels(uint width, uint height, const(ubyte)[] rgba)
+    {
+        import mayfair.images.png : encodePng;
+        auto image = fromData(encodePng(width, height, rgba), "pixels.png");
+        image._width = width;
+        image._height = height;
+        return image;
+    }
+
+    /// The bytes of its file, as read or made: a PNG's, an SVG's, ...
+    const(ubyte)[] data() const nothrow @nogc { return _data.length ? _data[0 .. $ - 1] : null; }
+
+    /// Its file's media type, for a clipboard or a drag: image/png, image/svg+xml, ..., or null
+    /// for data that isn't an image it knows.
+    string mediaType() const nothrow @nogc { return mediaTypes[_format]; }
+
     /// What the data turned out to be.
     ImageFormat format() const nothrow @nogc { return _format; }
 
@@ -172,6 +193,9 @@ private:
 
 /// What an Image holds.
 enum ImageFormat { unknown, png, jpeg, webp, svg, lottie }
+
+// Their media types, as other apps know them
+private immutable string[] mediaTypes = [null, "image/png", "image/jpeg", "image/webp", "image/svg+xml", "application/json"];
 
 // ThorVG's names for them. Unknown is "", which has it try each loader in turn.
 private immutable string[] mimeTypes = ["\0", "png\0", "jpg\0", "webp\0", "svg\0", "lottie+json\0"];

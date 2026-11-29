@@ -684,7 +684,25 @@ package(mayfair):
     void mouseMoved(float x, float y)
     {
         pointAt(x, y);
+        if (dragSource)
+        {
+            dragOverInApp();
+            return;
+        }
         hoverOver(pickAt(x, y));
+        if (grabbed && detectPending && (x - pressX) ^^ 2 + (y - pressY) ^^ 2 >= dragThreshold ^^ 2)
+        {
+            // Far enough to be a drag: the moment to start a drag and drop, if anything will
+            detectPending = false;
+            detecting = true;
+            bubble(grabbed, MouseEventType.dragDetected, MouseButton.primary, 0);
+            detecting = false;
+            if (dragSource)
+            {
+                startedInApp();
+                return;
+            }
+        }
         if (grabbed)
             bubble(grabbed, MouseEventType.dragged, MouseButton.none, 0);
         else if (hovered)
@@ -704,6 +722,14 @@ package(mayfair):
             grabbed = hovered;
         if (!grabbed)
             return;
+        if (!buttonsDown)
+            dragged = false;
+        if (button == MouseButton.primary && !buttonsDown)
+        {
+            detectPending = true;
+            pressX = pointerX;
+            pressY = pointerY;
+        }
         buttonsDown |= 1 << button;
         if (button == MouseButton.primary)
             for (auto w = grabbed; w; w = w.parent)
@@ -716,6 +742,10 @@ package(mayfair):
     void mouseReleased(float x, float y, MouseButton button, int clicks)
     {
         pointAt(x, y);
+        if (button == MouseButton.primary)
+            detectPending = false;
+        if (dragSource && button == MouseButton.primary)
+            droppedInApp();
         hoverOver(pickAt(x, y));
         if (!grabbed)
             return;
@@ -725,6 +755,14 @@ package(mayfair):
             grabbed = null;
 
         bubble(target, MouseEventType.released, button, clicks);
+        if (dragged)
+        {
+            // What was pressed was dragged and dropped: let go, but not clicked
+            if (button == MouseButton.primary)
+                for (auto w = target; w; w = w.parent)
+                    w._setPressed(false);
+            return;
+        }
         // A click goes to the deepest widget both the press and the release were over: press on a
         // button's text and let go on its edge, and it's still the button that was clicked
         for (auto w = target; w; w = w.parent)
@@ -811,12 +849,15 @@ package(mayfair):
     */
     void dragBegan()
     {
-        dropping = new Dragboard;
+        if (!dragSource) // the app's own drag's over the window already
+            dropping = new Dragboard;
     }
 
     /// ditto
     void dragMoved(float x, float y)
     {
+        if (dragSource)
+            return;
         if (!dropping)
             dragBegan(); // a platform that says nothing as a drag comes in
         pointAt(x, y);
@@ -833,7 +874,7 @@ package(mayfair):
     {
         if (!dropping)
             dragBegan();
-        dropping._files ~= path;
+        dropping.dropFile(path);
         pointAt(x, y);
     }
 
@@ -843,16 +884,18 @@ package(mayfair):
         if (!dropping)
             dragBegan();
         // SDL sends text a line at a time, the line breaks gone: they're put back between them
-        dropping._text = dropping._text is null ? text : dropping._text ~ "\n" ~ text;
+        dropping.dropText(text);
         pointAt(x, y);
     }
 
     /// ditto
     void dragEnded()
     {
+        if (dragSource)
+            return;
         auto board = dropping;
         dropping = null;
-        if (board && (board.hasFiles || board.hasText))
+        if (board && (board._dropFiles.length || board._dropText !is null))
         {
             // Where it was dropped: there, a drag over has to be accepted for it to be dropped
             dragHoverOver(pickAt(pointerX, pointerY));
@@ -874,15 +917,111 @@ package(mayfair):
     /// A drag that's ended without dropping anything here: it's over nothing, and nothing's dropped.
     void dragAbandoned()
     {
+        if (dragSource)
+            return;
         dropping = null;
         dragHoverOver(null);
+    }
+
+    /*
+        A drag and drop in the app: JavaFX's. A press that moves far enough sends dragDetected to
+        what was pressed, which can start one with Widget.startDragAndDrop -- this -- and put what's
+        dragged on the dragboard it gives. From then until the button's let go, the mouse is the
+        drag's: what it's over hears entered, over and exited, as for a drag from another app, but
+        knowing what's dragged; where it's let go hears dropped, if it accepted it there; and the
+        source hears done, with what the drop did. Escape abandons it.
+    */
+    package(mayfair) Dragboard beginDragAndDrop(Widget source, const(TransferMode)[] modes)
+    {
+        if (!detecting || dragSource || !source)
+            return null;
+        auto board = new Dragboard;
+        if (modes.length)
+            board._modes = modes.dup;
+        dropping = board;
+        dragSource = source;
+        return board;
+    }
+
+    /// Whether a drag and drop started in the app is going on.
+    public bool draggingInApp() const nothrow @nogc { return dragSource !is null; }
+
+    // One's started: what was hovered and pressed isn't any more, and what's dragged is shown
+    void startedInApp()
+    {
+        dragged = true;
+        hideTooltip();
+        hoverOver(null);
+        for (auto w = grabbed; w; w = w.parent)
+            w._setPressed(false);
+        if (dropping._view)
+        {
+            dragView = new DragViewPopup(dropping._view);
+            dragView.showAt(dragSource, pointerX - dropping._viewX, pointerY - dropping._viewY);
+        }
+        dragOverInApp();
+    }
+
+    void dragOverInApp()
+    {
+        if (dragView)
+            dragView.moveTo(pointerX - dropping._viewX, pointerY - dropping._viewY);
+        dragHoverOver(pickAt(pointerX, pointerY));
+        if (dragHovered)
+        {
+            auto event = dragEvent(DragEventType.over, dropping);
+            bubble(dragHovered, event);
+        }
+    }
+
+    void droppedInApp()
+    {
+        // As for one from another app: dropped where a drag over is accepted, and done is what
+        // the drop said it did -- nothing, unless it said it completed
+        TransferMode done;
+        dragHoverOver(pickAt(pointerX, pointerY));
+        if (dragHovered)
+        {
+            auto over = dragEvent(DragEventType.over, dropping);
+            bubble(dragHovered, over);
+            if (over.isAccepted)
+            {
+                auto dropped = dragEvent(DragEventType.dropped, dropping);
+                dropped.acceptedTransferMode = over.acceptedTransferMode;
+                bubble(dragHovered, dropped);
+                if (dropped.dropCompleted)
+                    done = over.acceptedTransferMode;
+            }
+        }
+        endInApp(done);
+    }
+
+    void endInApp(TransferMode done)
+    {
+        auto source = dragSource, board = dropping;
+        if (dragView)
+        {
+            dragView.hide();
+            dragView = null;
+        }
+        dragHoverOver(null); // exited, with the dragboard still there to say what it was
+        dropping = null;
+        auto event = dragEvent(DragEventType.done, board);
+        event.gestureSource = source;
+        event.acceptedTransferMode = done;
+        event.dropCompleted = done != TransferMode.none;
+        dragSource = null;
+        if (source && source.scene is this)
+            bubble(source, event);
+        hoverOver(pickAt(pointerX, pointerY));
     }
 
     /// The pointer left the window, so it's over nothing.
     void mouseLeft()
     {
         pointerInside = false;
-        hoverOver(null);
+        if (!dragSource)
+            hoverOver(null);
     }
 
     /*
@@ -906,6 +1045,11 @@ package(mayfair):
     void keyPressed(KeyEvent event)
     {
         hideTooltip();
+        if (dragSource && event.code == KeyCode.escape)
+        {
+            endInApp(TransferMode.none); // Escape: the drag's abandoned, and nothing's dropped
+            return;
+        }
         bubble(event);
         if (event.consumed)
             return;
@@ -1104,6 +1248,13 @@ package(mayfair):
     bool popupsMoved;           // one's been shown or hidden, so layout has to run
     bool windowChildrenChanged; // the window's accessibility node has to list them again
 
+    /// A popup showing has moved: laid out again, and drawn there.
+    package(mayfair) void popupMoved() nothrow @nogc
+    {
+        popupsMoved = true;
+        paintRequested = true;
+    }
+
     /// Shows `p`, which Popup.show() has placed and given an owner, over everything else.
     void showPopup(Popup p)
     {
@@ -1295,10 +1446,19 @@ private:
     bool heldShift, heldControl, heldAlt, heldMeta;
     bool pointerInside;  // whether the pointer is in the window, as far as the last event said
     Widget hovered;      // the deepest widget under the pointer
-    Widget dragHovered;  // the deepest widget a drag from another app is over
-    Dragboard dropping;  // what's being dropped, while a drag from another app is over the window
+    Widget dragHovered;  // the deepest widget a drag is over
+    Dragboard dropping;  // what's dragged, while a drag is over the window: from the app or another
     Widget grabbed;      // the widget a button went down on, while any button is down
     uint buttonsDown;    // a bit per MouseButton
+
+    // A drag and drop in the app (see beginDragAndDrop)
+    enum float dragThreshold = 5; // how far a press moves before it's a drag, in points
+    float pressX = 0, pressY = 0; // where the primary button went down
+    bool detectPending;  // pressed, and not yet moved far enough to be a drag
+    bool detecting;      // dragDetected is going out: a drag and drop can start
+    bool dragged;        // a drag and drop happened since the press: the release is no click
+    Widget dragSource;   // where one started, while it's going on
+    DragViewPopup dragView; // what follows the pointer
 
     Widget focusOwner;   // the widget with focus, whether or not the window has it right now
     bool focusShown;     // whether focus got there by keyboard, so should be drawn
@@ -1564,6 +1724,11 @@ private:
         event.sceneX = pointerX;
         event.sceneY = pointerY;
         event.dragboard = board ? board : new Dragboard;
+        event.gestureSource = dragSource;
+        event.shift = heldShift;
+        event.control = heldControl;
+        event.alt = heldAlt;
+        event.meta = heldMeta;
         return event;
     }
 

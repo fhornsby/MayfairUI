@@ -818,6 +818,18 @@ void viewMarkup()
         d.move(region.centreX, region.centreY);
         d.release(region.maxX, region.maxY);
         d.check(waitFor(d, () => view.region.page == 0, 3.seconds), "a region");
+        // Copied as a picture, at twice its size in points
+        bool copied;
+        d.ui({ view.copyRegion(2, { copied = true; }); });
+        d.check(waitFor(d, () => copied, 3.seconds), "the region copied");
+        d.ui({
+            auto png = Clipboard.get(DataFormat.png);
+            d.check(png.length > 8 && png[1 .. 4] == cast(const(ubyte)[]) "PNG", "on the clipboard as a PNG");
+            // Its size, from the PNG's header: big-endian, after the signature and IHDR
+            uint at(size_t i) { return (png[i] << 24) | (png[i + 1] << 16) | (png[i + 2] << 8) | png[i + 3]; }
+            d.check(png.length > 24 && near(at(16), 600, 2) && near(at(20), 500, 2),
+                    format!"twice the region's size: %s by %s"(png.length > 24 ? at(16) : 0, png.length > 24 ? at(20) : 0));
+        });
         d.ui({ view.cropToRegion(); });
         d.check(waitFor(d, () => near(doc.pageSize(0).width, 300, 3)), format!"cropped: %s"(doc.pageSize(0)));
         d.ui({ doc.close(); });

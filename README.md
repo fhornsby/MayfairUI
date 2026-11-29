@@ -104,8 +104,18 @@ and adds the toolkit around them.
   - Moving and commenting out lines.
   - Input methods.
 - **Translation:** an app's strings in `strings.xml`, one entry per language.
-- **Drag and drop:** files and text dragged in from other apps, dropped on any widget, handled
-  as in JavaFX: `onDragOver` accepts a drag, and `onDragDropped` is given what was dropped.
+- **Drag and drop**, handled as in JavaFX:
+  - Within an app: a widget starts a drag in `onDragDetected`, with what's dragged and a picture
+    of it that follows the pointer.
+  - The widgets it goes over see what it is, and accept it or not, in `onDragOver`.
+  - Where it's dropped hears `onDragDropped`, and the source hears `onDragDone`, saying whether
+    it was moved or copied. Ctrl copies; Escape abandons it.
+  - Files and text dragged in from other apps are dropped the same way.
+  - Built in: tabs dragged into another order (`tabDragPolicy`), and text dragged within and
+    between `TextView`s.
+- **Clipboard:** text, HTML, files, pictures and an app's own formats, several at once
+  (`ClipboardContent`), shared with other apps. Copied files paste in GNOME's file managers, and
+  `Image.fromPixels` makes a PNG of pixels to copy.
 - **Accessibility:** screen readers are told about every widget, through AccessKit.
 - **Notifications:** desktop notifications, with buttons, through the freedesktop.org
   notification service (or the desktop portal, in a Flatpak) on Linux and the BSDs.
@@ -269,16 +279,19 @@ What's still to be done, that I know of:
 - Redacting, and text boxes edited on the page, in fonts with more than Latin-1.
 - Search options: matching case and whole words.
 - Printing on Windows, and a print preview.
-- Images on Mayfair's clipboard, to copy a region of a page as a picture.
 - Uploading tiles straight to the GPU, rather than through an image.
 - Test on macOS, Windows and ARM64, and with PDFs and annotations from more producers.
 
 **Drag and drop**
-- Dragging out of an app, to another app or the desktop, and from one widget to another within
-  it. Only dropping in from outside works so far.
-- Knowing what's dragged before it's dropped, so a widget can refuse it while it's dragged over:
-  SDL only gives the files or text once they're dropped, and can't tell the app it came from
-  whether the drop was taken.
+- Dragging out of an app, to another app or the desktop: within an app works, and dropping in
+  from outside, but SDL can't start a drag the desktop sees. On Wayland, that's Mayfair talking
+  to the compositor's data device itself.
+- Knowing what's dragged in from another app before it's dropped, so a widget can refuse it
+  while it's dragged over: SDL only gives the files or text once they're dropped.
+- Dragging text in `TextField` and `TextArea`, as `TextView` does.
+- Rows dragged into another order in `ListView` and `TreeView`, built in. Apps do it with their
+  own cells for now, as the LaTeX editor's file tree does.
+- Scrolling a `ScrollPane` when something's dragged near its edge. `TextView` does it.
 
 **Desktop**
 - A settings source for to replace GSettings, reducing dependency on GNOME.

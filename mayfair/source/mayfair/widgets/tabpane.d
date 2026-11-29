@@ -12,6 +12,7 @@ import mayfair.widgets.layouts;
 import mayfair.widgets.scrollpane;
 import mayfair.widgets.styling;
 import mayfair.widgets.widget;
+import mayfair.clipboard : ClipboardContent;
 
 /*
     One page at a time, with a row of tabs to choose between them. JavaFX's TabPane.
@@ -121,6 +122,41 @@ public:
     /// The tabs, in order.
     final const(Tab)[] tabs() const nothrow @nogc { return _tabs; }
 
+    /*
+        Moves `tab`, one of this pane's, to `index` among them: the one it's then at. It stays
+        selected if it was.
+    */
+    final void move(Tab tab, size_t index)
+    {
+        size_t at = size_t.max;
+        foreach (i, t; _tabs)
+            if (t is tab)
+                at = i;
+        if (at == size_t.max)
+            return;
+        auto selected = selectedTab;
+        auto rest = _tabs[0 .. at] ~ _tabs[at + 1 .. $];
+        if (index > rest.length)
+            index = rest.length;
+        if (index == at)
+            return;
+        _tabs = rest[0 .. index] ~ tab ~ rest[index .. $];
+        _strip.moveChild(tab._header, index);
+        // The same tab selected, at its new index: not a new selection
+        _moving = true;
+        scope (exit) _moving = false;
+        foreach (i, t; _tabs)
+            if (t is selected)
+                setSelectedIndex(cast(int) i);
+    }
+
+    /*
+        Whether the tabs can be dragged along the strip, into another order: JavaFX's
+        TabDragPolicy. Dragged, a tab goes where the pointer is as it moves; let go, it stays
+        there, and Escape puts it back.
+    */
+    mixin(declareProperty!(TabDragPolicy, "tabDragPolicy", "TabDragPolicy.fixed"));
+
     /// Which tab is shown, from 0; -1 when there are none.
     mixin(declareProperty!(int, "selectedIndex", "-1", q{ selectionChanged(); }));
 
@@ -140,6 +176,41 @@ public:
 
 protected:
     override bool takesChildren() const nothrow @nogc { return false; } // pages go in as tabs
+
+    // A tab dragged along the bar (see tabDragPolicy): to where the pointer is, as it moves
+    override void handleDrag(ref DragEvent event)
+    {
+        auto header = cast(TabHeader) event.gestureSource;
+        if (!header || header._pane !is this)
+            return;
+        const bar = _headerArea.boundsInScene;
+        if (event.sceneY < bar.minY - bar.height / 2 || event.sceneY > bar.maxY + bar.height / 2)
+            return; // well off the bar: not to go here
+        if (event.type == DragEventType.over)
+        {
+            // Before the first tab whose middle the pointer hasn't reached
+            size_t to = _tabs.length - 1, i;
+            foreach (t; _tabs)
+            {
+                if (t is header._tab)
+                    continue;
+                if (event.sceneX < t._header.boundsInScene.centreX)
+                {
+                    to = i;
+                    break;
+                }
+                i++;
+            }
+            move(header._tab, to);
+            event.acceptTransferModes(TransferMode.move);
+            event.consume();
+        }
+        else if (event.type == DragEventType.dropped)
+        {
+            event.setDropCompleted(true);
+            event.consume();
+        }
+    }
 
     override void handleKey(ref KeyEvent event)
     {
@@ -161,9 +232,13 @@ private:
     ScrollPane _headerArea;
     Stack _body;
     Widget _shown; // the page in the body
+    bool _moving;  // a tab moving: its index changes, but it's still the one selected
+    size_t _dragFrom; // where a tab being dragged started
 
     void selectionChanged()
     {
+        if (_moving)
+            return;
         if (_selectedIndex >= cast(int) _tabs.length)
         {
             setSelectedIndex(cast(int) _tabs.length - 1);
@@ -227,6 +302,13 @@ private:
         if (tab._onClosed)
             tab._onClosed();
     }
+}
+
+/// Whether a TabPane's tabs can be dragged into another order. JavaFX's TabPane.TabDragPolicy.
+enum TabDragPolicy
+{
+    fixed,   /// They stay in the order they're added in
+    reorder, /// They're dragged along the strip
 }
 
 /*
@@ -306,6 +388,37 @@ public:
     {
         _pane.select(_tab);
         super.fire();
+    }
+
+    override void handleMouse(ref MouseEvent event)
+    {
+        if (event.type == MouseEventType.dragDetected && _pane._tabDragPolicy == TabDragPolicy.reorder)
+        {
+            // Dragged: shown, as it's picked up, and moved along as it goes (see TabStrip)
+            if (auto board = startDragAndDrop(TransferMode.move))
+            {
+                _pane.select(_tab);
+                foreach (i, t; _pane._tabs)
+                    if (t is _tab)
+                        _pane._dragFrom = i;
+                board.setContent(new ClipboardContent().putText(_tab.text));
+                pseudoClassStateChanged(pseudo!"dragging", true);
+                event.consume();
+                return;
+            }
+        }
+        super.handleMouse(event);
+    }
+
+    override void handleDrag(ref DragEvent event)
+    {
+        if (event.type == DragEventType.done && event.gestureSource is this)
+        {
+            pseudoClassStateChanged(pseudo!"dragging", false);
+            // Abandoned, or let go where it couldn't go: back where it was
+            if (event.transferMode == TransferMode.none)
+                _pane.move(_tab, _pane._dragFrom);
+        }
     }
 
 protected:

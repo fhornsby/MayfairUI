@@ -104,6 +104,17 @@ public:
         open(owner);
     }
 
+    /// Moves it, shown at a place (see showAt), to `x`, `y`: for one that follows the pointer.
+    final void moveTo(float x, float y) nothrow @nogc
+    {
+        if (x == _atX && y == _atY)
+            return;
+        _atX = x;
+        _atY = y;
+        if (_showingIn)
+            _showingIn.popupMoved();
+    }
+
     /// Hides it, if it's showing, and anything shown over it since.
     final void hide()
     {
@@ -160,8 +171,11 @@ package:
             case Placement.at:
                 x = _atX - originX;
                 y = _atY - originY;
-                if (x + w > windowWidth) x = x - w;   // to the left of the point, rather than off the edge
-                if (y + h > windowHeight) y = y - h;  // or above it
+                if (!_followsPointer)
+                {
+                    if (x + w > windowWidth) x = x - w;   // to the left of the point, rather than off the edge
+                    if (y + h > windowHeight) y = y - h;  // or above it
+                }
                 break;
             case Placement.beside:
                 const b = _owner ? _owner.boundsIn(null) : Bounds(0, 0, 0, 0);
@@ -219,6 +233,7 @@ private:
     Side _side;
     Alignment _alignment;
     float _gap = 4, _atX = 0, _atY = 0;
+    bool _followsPointer; // a drag view: kept by the pointer, not flipped to the other side of it
     Widget _owner, _shownContent;
     Transition _fade;
     void delegate() _onHidden;
@@ -242,5 +257,24 @@ private:
         _shownContent = _content;
         if (_content)
             adopt(_content);
+    }
+}
+
+/*
+    What follows the pointer through a drag and drop in the app: the widget the drag's source gave
+    (see Dragboard.setDragView), a little see-through, the pointer passing through it to what's
+    underneath.
+*/
+package(mayfair) final class DragViewPopup : Popup
+{
+    this(Widget view)
+    {
+        super(view);
+        styleClass.remove("popup");
+        styleClass.add("drag-view");
+        setAutoHide(false);
+        setTakesFocus(false);
+        setPointerTransparent(true);
+        _followsPointer = true;
     }
 }

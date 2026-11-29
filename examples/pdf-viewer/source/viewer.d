@@ -302,6 +302,8 @@ final class Viewer
             copied = a.copy();
             haveCopied = true;
         }
+        else if (view.region.page >= 0)
+            view.copyRegion(2, { say("Copied the region as a picture"); });
         else if (document && document.formFocus < 0)
             view.copySelection();
     }

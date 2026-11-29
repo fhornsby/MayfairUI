@@ -78,3 +78,15 @@
 .placeholder {
     colour: var(--secondary-text);
 }
+
+/* A folder a dragged file would go into, and the file's name following the pointer */
+.files-pane .tree-cell:drop-target {
+    background-colour: var(--accent);
+    colour: white;
+}
+
+.dragged-file {
+    padding: 4 8 4 8;
+    background-colour: var(--popup);
+    background-radius: 6;
+}
