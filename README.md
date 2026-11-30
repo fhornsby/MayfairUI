@@ -132,6 +132,10 @@ and adds the toolkit around them.
   told just that part changed (the CPU renderer puts its frames on the window itself there).
   `MAYFAIR_DAMAGE_CHECK=1` draws each such frame whole as well and says where the two differ;
   the end-to-end tests run with it on, and fail a test whose frames differ.
+- **Memory:** garbage's collected between frames, so a collection doesn't make a frame late. After
+  10 seconds with no input, the app hands back what it's no longer using -- the GC's and malloc's
+  free memory -- once, until it's used again: `app.setIdleCleanUp(false)` turns that off, and
+  `app.setIdleCleanUp(true, 30.seconds)` waits longer.
 - **Themes:** Mayfair's own, and the Oriel desktop's (`mayfair.theme.oriel`): its palette, its
   traffic lights, and frosted-glass sidebars that run up behind the app's own title bar, which
   follows the sidebar as it's resized, hidden and shown (`TitleBar.sidebar`).

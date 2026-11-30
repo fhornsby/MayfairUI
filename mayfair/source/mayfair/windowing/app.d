@@ -10,6 +10,7 @@ import core.stdc.stdlib : getenv;
 import core.stdc.string : strcmp, strlen;
 import std.string;
 import core.time : Duration, MonoTime;
+version (CRuntime_Glibc) private extern (C) int malloc_trim(size_t pad) nothrow @nogc;
 import mayfair.animation;
 import mayfair.autowire : currentServices, newServices, Services;
 import mayfair.renderers;
@@ -85,6 +86,11 @@ ulong lastCollectPause;    // how long it took, in nanoseconds, on traceNow()'s 
 size_t collections;        // druntime's count of collections, as of the loop's last look, while tracing
 size_t collectionsBetween; // how many of them collectGarbage() made
 size_t collectionsTraced, collectionsBetweenTraced; // both, as of the last frame traced
+//Idle clean-up: see cleanUpWhenIdle()
+bool idleCleanUpOn = true;
+Duration idleCleanUpAfter = Theme.idle_cleanup_after;
+ulong lastActive;          // when the loop last handled an event, on traceNow()'s clock
+bool cleanedUp;            // whether it's cleaned up since
 
 /// The open window SDL knows by `id` -- or whose menu's window it is -- if it's one of ours.
 Window windowFor(SDL_WindowID id) nothrow @nogc {
@@ -453,6 +459,62 @@ void collectGarbage(bool animating) nothrow {
           traceMs(start, end), liveAfterCollect / 1048576.0);
 }
 
+/*
+    Once the app's had no input for a while (Theme.idle_cleanup_after, unless it's set with
+    App.setIdleCleanUp), hands memory back to the system: then once only, until there's input again.
+
+    collectGarbage() collects between frames, but only once enough has been allocated to be worth
+    it, and never gives back what it collected: druntime keeps its heap at the biggest it's been,
+    for the next time it's needed. So after a burst -- a big file opened, a page of widgets built and
+    thrown away -- the memory stays the app's however long it then sits there. Here it collects
+    whatever's left; frees the Yoga nodes of the widgets that collection found, which are C memory
+    and wait for it; asks druntime to give back the parts of its heap that are now empty; and, with
+    glibc, asks malloc to give back what's free at the top of its heaps (ThorVG's and Yoga's
+    memory, freed but kept). What's still in use stays, as do the GPU driver's and ThorVG's own
+    pools of buffers, which fill up as the app's used and then stay the size they got to.
+
+    It takes a few milliseconds, when nobody's using the app. While something's animating -- a
+    caret blinking -- it waits for a gap between frames long enough for it.
+*/
+void cleanUpWhenIdle(bool animating) nothrow {
+    if (!idleCleanUpOn || cleanedUp)
+        return;
+    const now = traceNow();
+    if (now - lastActive < cast(ulong) idleCleanUpAfter.total!"nsecs")
+        return;
+    if (animating && msUntilNextPulse() < 50)
+        return;
+    cleanedUp = true;
+    import core.memory : GC;
+    const before = GC.stats();
+    // The collection's what takes the time -- tens of milliseconds, with a heap of tens of MB -- so
+    // not if collectGarbage() has done it since anything much was allocated
+    const collect = before.usedSize > liveAfterCollect + Theme.gc_min_growth / 16;
+    if (collect) {
+        GC.collect();
+        collectionsBetween++;
+    }
+    const nodes = freeRetiredNodes();
+    const collected = traceNow();
+    GC.minimize();
+    version (CRuntime_Glibc) malloc_trim(0);
+    const after = GC.stats();
+    liveAfterCollect = after.usedSize;
+    const end = traceNow();
+    trace("gc    idle clean-up: collected %d in %.2f ms, %d nodes freed, %.1f MB live; gave back in %.2f ms, GC heap %.1f MB from %.1f MB",
+          cast(int) collect, traceMs(now, collected), cast(int) nodes, after.usedSize / 1048576.0, traceMs(collected, end),
+          (after.usedSize + after.freeSize) / 1048576.0, (before.usedSize + before.freeSize) / 1048576.0);
+}
+
+/// How long the loop can wait before cleanUpWhenIdle() is due, in milliseconds; -1 for as long as it likes.
+int msUntilCleanUp() nothrow @nogc {
+    if (!idleCleanUpOn || cleanedUp)
+        return -1;
+    const due = lastActive + cast(ulong) idleCleanUpAfter.total!"nsecs";
+    const now = traceNow();
+    return due > now ? cast(int)((due - now + 999_999) / 1_000_000) : 0;
+}
+
 /// Runs whichever of layout, paint and present each window needs, in order.
 void render() nothrow @nogc {
     foreach (w; _windows) {
@@ -633,6 +695,22 @@ public:
         SDL_PushEvent(&event);
     }
 
+    /*
+        Whether, once the app's had no input for `after`, it hands back the memory it's no longer
+        using: what's garbage is collected, and what that leaves free goes back to the system --
+        the GC's and C's. Once only, until there's input again, and it takes a few milliseconds.
+        It's on by default, after Theme.idle_cleanup_after (10 seconds); a game, say, that
+        would rather keep its memory for the next level can turn it off.
+    */
+    void setIdleCleanUp(bool on, Duration after = Theme.idle_cleanup_after) nothrow @nogc {
+        idleCleanUpOn = on;
+        idleCleanUpAfter = after;
+    }
+
+    /// Whether setIdleCleanUp's on, and after how long.
+    bool idleCleanUp() const nothrow @nogc { return idleCleanUpOn; }
+    Duration idleCleanUpDelay() const nothrow @nogc { return idleCleanUpAfter; }
+
     /// Opens the main window, and any shown already, and runs until the last is closed or quit() is called.
     void run(){
         SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
@@ -727,6 +805,7 @@ public:
 
         // First frame, without waiting for an event
         render();
+        lastActive = traceNow(); // the idle clean-up's first wait starts once it's up
 
         version (Emscripten)
         {
@@ -775,6 +854,7 @@ public:
         SDL_Event event;
         // Before the wait, which it then shortens by as long as it took
         collectGarbage(animationsRunning());
+        cleanUpWhenIdle(animationsRunning());
         const waitStart = traceNow();
         bool gotEvent;
         bool repickPending;
@@ -799,12 +879,20 @@ public:
             // events: waiting on the window system alone, it'd sit there until the next
             // input. So while one's up, the loop looks in now and then.
             gotEvent = SDL_WaitEventTimeout(&event, 100);
+        } else if (msUntilCleanUp() >= 0) {
+            // Nothing to do until there's input, but the idle clean-up's to come: woken for it
+            // if there's none by then
+            gotEvent = SDL_WaitEventTimeout(&event, msUntilCleanUp());
         } else {
             if (!SDL_WaitEvent(&event))
                 return false;
             gotEvent = true;
         }
         const woke = traceNow();
+        if (gotEvent) {
+            lastActive = woke; // input, or the window system: the app's in use, so not idle
+            cleanedUp = false;
+        }
 
         int handled = 0;
         if (gotEvent) {

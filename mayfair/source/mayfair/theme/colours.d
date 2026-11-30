@@ -1,5 +1,5 @@
 module mayfair.theme.colours;
-import core.time : Duration, msecs;
+import core.time : Duration, msecs, seconds;
 import mayfair.theme : Colour;
 
 struct Theme
@@ -21,6 +21,7 @@ struct Theme
     // Garbage collection, which the app's loop does between frames: see App.collectGarbage
     enum size_t gc_min_growth = 1 << 20;  // bytes allocated since the last collection before the next is worth it
     enum size_t gc_max_growth = 64 << 20; // bytes allocated before one's worth a frame, while animating
+    enum Duration idle_cleanup_after = 10.seconds; // with no input, before memory's handed back: see App.setIdleCleanUp
 
     enum Duration button_press_time   = 90.msecs;  // how long Enter or Escape shows a button pressed
 
