@@ -39,6 +39,8 @@ private:
     bool vsync;
     bool acceptSoftware;
     bool unpaced;
+    bool whole = true;  // the window's to be shown the next frame, though nothing in it changed
+    uint[] checkCopy;   // MAYFAIR_DAMAGE_CHECK's: the frame as drawn in part
 
 public:
     /// `acceptSoftware`: use a software GL driver rather than fail, when this renderer was asked
@@ -131,11 +133,19 @@ public:
         }
         width = w;
         height = h;
+        whole = true;
         trace("gl    resize to %ux%u  %.2f ms", w, h, traceMs(start, traceNow()));
         return true;
     }
 
+    /*
+        ThorVG's GL engine draws into a target of its own, which keeps the last frame, and only
+        where something changed (vendor/patches/thorvg/0008-partial-rendering.patch); then puts
+        all of it in the window's buffer, which doesn't keep frames. The `true` clears that one.
+        Nothing changed, and nothing's swapped.
+    */
     void present(){
+        import mayfair.renderers.cpu : damageCheck;
         const start = traceNow();
         // Each window has a context of its own, and the last one used may be another's
         if (SDL_GL_GetCurrentContext() !is context)
@@ -145,11 +155,23 @@ public:
         const afterDraw = traceNow();
         tvg_canvas_sync(_canvas);
         const afterSync = traceNow();
+        int[4] xywh;
+        int count = -1;
+        tvg_canvas_get_damage(_canvas, xywh.ptr, 1, &count);
+        if (count >= 0 && damageCheck)
+            checkDamage(xywh[0 .. count * 4]);
+        if (count == 0 && !whole) {
+            trace("gl    present  update+draw %.2f  sync %.2f  nothing changed",
+                  traceMs(start, afterDraw), traceMs(afterDraw, afterSync));
+            return;
+        }
+        whole = false;
         if (getenv("MAYFAIR_SNAPSHOT"))
             snapshotFramebuffer();
         SDL_GL_SwapWindow(window);
-        trace("gl    present  update+draw %.2f  sync %.2f  swap %.2f ms",
-              traceMs(start, afterDraw), traceMs(afterDraw, afterSync), traceMs(afterSync, traceNow()));
+        trace("gl    present  update+draw %.2f  sync %.2f  swap %.2f ms  changed %d, %dx%d",
+              traceMs(start, afterDraw), traceMs(afterDraw, afterSync), traceMs(afterSync, traceNow()),
+              count, count > 0 ? xywh[2] : 0, count > 0 ? xywh[3] : 0);
     }
 
     /// ThorVG's GL engine antialiases with MSAA, as its WebGPU one does, which draws at 1x there
@@ -161,12 +183,13 @@ public:
         return vsync;
     }
 
-    /// Nothing outlasts a swap: the driver's done with it as it returns
-    /// Every frame's drawn and handed over whole
     void exposed(){
+        whole = true;
     }
 
+    /// Nothing outlasts a swap: the driver's done with it as it returns. Shown again, it's given a frame.
     void suspend(){
+        whole = true;
     }
 
     const(char)* name(){
@@ -181,6 +204,11 @@ private:
     */
     void snapshotFramebuffer(){
         import mayfair.renderers.cpu : snapshot;
+        readFramebuffer((const(uint)* pixels) nothrow @nogc { snapshot(pixels, width, width, height); });
+    }
+
+    /// The window's framebuffer, before the swap, as 0xAARRGGBB rows top to bottom, handed to `use`.
+    void readFramebuffer(scope void delegate(const(uint)* pixels) nothrow @nogc use){
         import core.stdc.stdlib : malloc, free;
         alias ReadPixels = extern(C) void function(int, int, int, int, uint, uint, void*) nothrow @nogc;
         enum GL_RGBA = 0x1908, GL_UNSIGNED_BYTE = 0x1401;
@@ -198,7 +226,37 @@ private:
                 const p = read[(height - 1 - y) * width + x]; // 0xAABBGGRR, read as a little-endian uint
                 pixels[y * width + x] = (p & 0xFF00FF00) | ((p & 0xFF) << 16) | ((p >> 16) & 0xFF);
             }
-        snapshot(pixels, width, width, height);
+        use(pixels);
+    }
+
+    /*
+        MAYFAIR_DAMAGE_CHECK for this renderer (see mayfair.renderers.cpu.compareFrames): each frame
+        drawn in part is read back, drawn again whole -- ThorVG handed the same target afresh --
+        read back again, and the two compared.
+    */
+    void checkDamage(const(int)[] xywh){
+        import core.stdc.stdlib : realloc;
+        import mayfair.renderers.cpu : compareFrames;
+        const n = width * height;
+        if (checkCopy.length < n) {
+            auto p = cast(uint*) realloc(checkCopy.ptr, n * uint.sizeof);
+            if (!p)
+                return;
+            checkCopy = p[0 .. n];
+        }
+        bool read;
+        readFramebuffer((const(uint)* pixels) nothrow @nogc { checkCopy[0 .. n] = pixels[0 .. n]; read = true; });
+        if (!read)
+            return;
+        enum windowFramebuffer = 0;
+        tvg_glcanvas_set_target(_canvas, SDL_EGL_GetCurrentDisplay(), SDL_EGL_GetWindowSurface(window), context,
+                                windowFramebuffer, width, height, TVG_COLORSPACE_ABGR8888S);
+        tvg_canvas_update(_canvas);
+        tvg_canvas_draw(_canvas, true);
+        tvg_canvas_sync(_canvas);
+        readFramebuffer((const(uint)* pixels) nothrow @nogc {
+            compareFrames(checkCopy.ptr, width, pixels, width, width, height, xywh);
+        });
     }
 }
 

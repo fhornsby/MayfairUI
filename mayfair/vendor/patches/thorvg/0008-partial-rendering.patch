@@ -387,6 +387,430 @@
  
      ~SwRenderer();
  
+--- a/src/renderer/gpu_engine/gl/tvgGlRenderTask.cpp
++++ b/src/renderer/gpu_engine/gl/tvgGlRenderTask.cpp
+@@ -24,10 +24,20 @@
+ #include "tvgGlProgram.h"
+ #include "tvgGlRenderPass.h"
+ 
++const RenderRegion* GlScissor::limit = nullptr;
++
++void GlScissor::set(int32_t x, int32_t y, int32_t w, int32_t h)
++{
++    RenderRegion r{{x, y}, {x + w, y + h}};
++    if (limit) r.intersect(*limit);
++    if (r.invalid()) r = {{0, 0}, {0, 0}};
++    GL_CHECK(glScissor(r.sx(), r.sy(), r.sw(), r.sh()));
++}
++
+ #if !defined(THORVG_GL_TARGET_GL)
+ static void clearColorTarget(uint32_t width, uint32_t height)
+ {
+-    GL_CHECK(glScissor(0, 0, width, height));
++    GL_CHECK(glScissor(0, 0, width, height)); //a target of its own, all of it
+     GL_CHECK(glClearColor(0, 0, 0, 0));
+     GL_CHECK(glClear(GL_COLOR_BUFFER_BIT));
+ }
+@@ -68,7 +78,7 @@
+     }
+ 
+     // setup scissor rect
+-    GL_CHECK(glScissor(mViewport.sx(), mViewport.sy(), mViewport.sw(), mViewport.sh()));
++    GlScissor::set(mViewport.sx(), mViewport.sy(), mViewport.sw(), mViewport.sh());
+ 
+     if (mUseVertexColor) {
+         GL_CHECK(glDisableVertexAttribArray(1));
+@@ -232,9 +242,16 @@
+ 
+ void GlComposeTask::run()
+ {
++    // drawing in part, and nothing changed: the root has the frame already
++    if (mPartial && mPartialRegion.invalid()) return;
++
++    // a composition's own target is drawn whole; the root, drawing in part, only where it changed
++    auto outerLimit = GlScissor::limit;
++    GlScissor::limit = mPartial ? &mPartialRegion : nullptr;
++
+     GL_CHECK(glBindFramebuffer(GL_FRAMEBUFFER, getSelfFbo()));
+ 
+-    // we must clear all area of fbo
++    // we must clear all area of fbo -- but for its colour, drawing in part: the rest is the last frame's
+     GL_CHECK(glViewport(0, 0, mFbo->width, mFbo->height));
+     GL_CHECK(glScissor(0, 0, mFbo->width, mFbo->height));
+     GL_CHECK(glClearColor(0, 0, 0, 0));
+@@ -246,11 +263,17 @@
+ #endif
+     GL_CHECK(glDepthMask(1));
+ 
+-    GL_CHECK(glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT | GL_DEPTH_BUFFER_BIT));
++    if (mPartial) {
++        GL_CHECK(glClear(GL_STENCIL_BUFFER_BIT | GL_DEPTH_BUFFER_BIT));
++        GlScissor::set(0, 0, mFbo->width, mFbo->height);
++        GL_CHECK(glClear(GL_COLOR_BUFFER_BIT));
++    } else {
++        GL_CHECK(glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT | GL_DEPTH_BUFFER_BIT));
++    }
+     GL_CHECK(glDepthMask(0));
+ 
+     GL_CHECK(glViewport(0, 0, mRenderWidth, mRenderHeight));
+-    GL_CHECK(glScissor(0, 0, mRenderWidth, mRenderHeight));
++    GlScissor::set(0, 0, mRenderWidth, mRenderHeight);
+ 
+     ARRAY_FOREACH(p, mTasks) {
+         (*p)->run();
+@@ -262,8 +285,9 @@
+     GL_CHECK(glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, attachments));
+ #endif
+     // reset scissor box
+-    GL_CHECK(glScissor(0, 0, mFbo->width, mFbo->height));
++    GlScissor::set(0, 0, mFbo->width, mFbo->height);
+     onResolve();
++    GlScissor::limit = outerLimit;
+ }
+ 
+ 
+@@ -303,6 +327,8 @@
+ 
+     GL_CHECK(glBindFramebuffer(GL_FRAMEBUFFER, getTargetFbo()));
+     GL_CHECK(glViewport(mTargetViewport.x(), mTargetViewport.y(), mTargetViewport.w(), mTargetViewport.h()));
++    //all of the target, whatever the root last cut its scissor to: it's cleared and drawn whole
++    GL_CHECK(glScissor(mTargetViewport.x(), mTargetViewport.y(), mTargetViewport.w(), mTargetViewport.h()));
+ 
+     if (mClearBuffer) {
+         GL_CHECK(glClearColor(0, 0, 0, 0));
+@@ -344,7 +370,7 @@
+     GL_CHECK(glBindFramebuffer(GL_FRAMEBUFFER, getTargetFbo()));
+ 
+     GL_CHECK(glViewport(0, 0, mParentWidth, mParentHeight));
+-    GL_CHECK(glScissor(0, 0, mParentWidth, mParentHeight));
++    GlScissor::set(0, 0, mParentWidth, mParentHeight);
+     GlRenderTask::run();
+ }
+ 
+@@ -379,20 +405,20 @@
+     GL_CHECK(glBindFramebuffer(GL_READ_FRAMEBUFFER, getTargetFbo()));
+     GL_CHECK(glBindFramebuffer(GL_DRAW_FRAMEBUFFER, mDstCopyFbo->resolvedFbo));
+     GL_CHECK(glViewport(0, 0, mDstCopyFbo->width, mDstCopyFbo->height));
+-    GL_CHECK(glScissor(0, 0, mDstCopyFbo->width, mDstCopyFbo->height));
++    GlScissor::set(0, 0, mDstCopyFbo->width, mDstCopyFbo->height);
+     GL_CHECK(glBlitFramebuffer(vp.min.x, vp.min.y, vp.max.x, vp.max.y, 0, 0, vp.w(), vp.h(), GL_COLOR_BUFFER_BIT, GL_LINEAR));
+ #else // TODO: create partial buffer when MSAA is disabled
+     GL_CHECK(glBindFramebuffer(GL_DRAW_FRAMEBUFFER, mDstCopyFbo->resolvedFbo));
+     if (vp.min.x != 0 || vp.min.y != 0 || mDstCopyFbo->width != static_cast<uint32_t>(vp.w()) || mDstCopyFbo->height != static_cast<uint32_t>(vp.h())) clearColorTarget(mDstCopyFbo->width, mDstCopyFbo->height);
+     GL_CHECK(glBindFramebuffer(GL_READ_FRAMEBUFFER, mSrcFbo->fbo));
+     GL_CHECK(glViewport(0, 0, width, height));
+-    GL_CHECK(glScissor(vp.min.x, vp.min.y, vp.w(), vp.h()));
++    GlScissor::set(vp.min.x, vp.min.y, vp.w(), vp.h());
+     GL_CHECK(glBlitFramebuffer(vp.min.x, vp.min.y, vp.max.x, vp.max.y, vp.min.x, vp.min.y, vp.max.x, vp.max.y, GL_COLOR_BUFFER_BIT, GL_NEAREST));
+ #endif
+ 
+     GL_CHECK(glBindFramebuffer(GL_FRAMEBUFFER, getTargetFbo()));
+     GL_CHECK(glViewport(0, 0, mParentWidth, mParentHeight));
+-    GL_CHECK(glScissor(0, 0, mParentWidth, mParentHeight));
++    GlScissor::set(0, 0, mParentWidth, mParentHeight);
+ 
+     GL_CHECK(glDisable(GL_DEPTH_TEST));
+     GL_CHECK(glBlendFunc(GL_ONE, GL_ZERO));
+@@ -476,12 +502,12 @@
+ 
+ #if defined(THORVG_GL_TARGET_GL)
+     GL_CHECK(glViewport(0, 0, width, height));
+-    GL_CHECK(glScissor(0, 0, width, height));
++    GlScissor::set(0, 0, width, height);
+     GL_CHECK(glBlitFramebuffer(x, y, x + width, y + height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_LINEAR));
+ #else // TODO: create partial buffer when MSAA is disabled
+     if (x != 0 || y != 0 || mDstCopyFbo->width != static_cast<uint32_t>(width) || mDstCopyFbo->height != static_cast<uint32_t>(height)) clearColorTarget(mDstCopyFbo->width, mDstCopyFbo->height);
+     GL_CHECK(glViewport(0, 0, fboW, fboH));
+-    GL_CHECK(glScissor(x, y, width, height));
++    GlScissor::set(x, y, width, height);
+     GL_CHECK(glBlitFramebuffer(x, y, x + width, y + height, x, y, x + width, y + height, GL_COLOR_BUFFER_BIT, GL_NEAREST));
+ #endif
+     GL_CHECK(glBindFramebuffer(GL_FRAMEBUFFER, mDstFbo->fbo));
+@@ -528,12 +554,12 @@
+     const auto& dstVp = mDstFbo->viewport;
+     // copy the current fbo to the dstCopyFbo
+     GL_CHECK(glViewport(0, 0, dstVp.w(), dstVp.h()));
+-    GL_CHECK(glScissor(0, 0, dstVp.w(), dstVp.h()));
++    GlScissor::set(0, 0, dstVp.w(), dstVp.h());
+     GL_CHECK(glBlitFramebuffer(vp.min.x, vp.min.y, vp.max.x, vp.max.y, 0, 0, vp.w(), vp.h(), GL_COLOR_BUFFER_BIT, GL_LINEAR));
+ #else // TODO: create partial buffer when MSAA is disabled
+     if (vp.min.x != 0 || vp.min.y != 0 || mDstCopyFbo->width != static_cast<uint32_t>(vp.w()) || mDstCopyFbo->height != static_cast<uint32_t>(vp.h())) clearColorTarget(mDstCopyFbo->width, mDstCopyFbo->height);
+     GL_CHECK(glViewport(0, 0, width, height));
+-    GL_CHECK(glScissor(vp.min.x, vp.min.y, vp.w(), vp.h()));
++    GlScissor::set(vp.min.x, vp.min.y, vp.w(), vp.h());
+     GL_CHECK(glBlitFramebuffer(vp.min.x, vp.min.y, vp.max.x, vp.max.y, vp.min.x, vp.min.y, vp.max.x, vp.max.y, GL_COLOR_BUFFER_BIT, GL_NEAREST));
+ #endif
+ 
+@@ -589,7 +615,7 @@
+     GLint vertSrcTextureLoc = programVert->getUniformLocation("uSrcTexture");
+ 
+     GL_CHECK(glViewport(0, 0, width, height));
+-    GL_CHECK(glScissor(0, 0, width, height));
++    GlScissor::set(0, 0, width, height);
+     // we need to make a full copy of dst to intermediate buffers to be sure that they don’t contain prev data.
+     GL_CHECK(glBindFramebuffer(GL_READ_FRAMEBUFFER, mDstFbo->fbo));
+     GL_CHECK(glBindFramebuffer(GL_DRAW_FRAMEBUFFER, mDstCopyFbo0->resolvedFbo));
+@@ -650,7 +676,7 @@
+     addBindResource({ 1, dstCopyTexId1, blrTextureLoc });
+ 
+     GL_CHECK(glViewport(0, 0, width, height));
+-    GL_CHECK(glScissor(0, 0, width, height));
++    GlScissor::set(0, 0, width, height);
+ 
+     // we need to make a full copy of dst to intermediate buffers to be sure that they don’t contain prev data.
+     GL_CHECK(glBindFramebuffer(GL_READ_FRAMEBUFFER, mDstFbo->fbo));
+@@ -698,7 +724,7 @@
+     addBindResource({ 0, dstCopyTexId, srcTextureLoc });
+ 
+     GL_CHECK(glViewport(0, 0, width, height));
+-    GL_CHECK(glScissor(0, 0, width, height));
++    GlScissor::set(0, 0, width, height);
+     // we need to make a full copy of dst to intermediate buffers to be sure that they don’t contain prev data.
+     GL_CHECK(glBindFramebuffer(GL_READ_FRAMEBUFFER, mDstFbo->fbo));
+     GL_CHECK(glBindFramebuffer(GL_DRAW_FRAMEBUFFER, mDstCopyFbo->resolvedFbo));
+--- a/src/renderer/gpu_engine/gl/tvgGlRenderTask.h
++++ b/src/renderer/gpu_engine/gl/tvgGlRenderTask.h
+@@ -130,6 +130,15 @@
+ 
+ struct GlRenderTarget;
+ 
++/* Partial rendering: while drawing straight into the root, every scissor is cut to what changed
++   (`limit`, in the root's GL coordinates); in a composition's own target, which is no bigger than
++   what changed, it isn't. glScissor through this, everywhere a task sets one. */
++struct GlScissor
++{
++    static const RenderRegion* limit;
++    static void set(int32_t x, int32_t y, int32_t w, int32_t h);
++};
++
+ class GlComposeTask : public GlRenderTask 
+ {
+ public:
+@@ -141,6 +150,10 @@
+     void setRenderSize(uint32_t width, uint32_t height) { mRenderWidth = width; mRenderHeight = height; }
+ 
+     bool mClearBuffer = true;
++    // the root's, drawing in part: what changed, in its GL coordinates -- only that's cleared and
++    // drawn again, and nothing if it's empty
++    bool mPartial = false;
++    RenderRegion mPartialRegion = {};
+ 
+ protected:
+     GLuint getTargetFbo() { return mTargetFbo; }
+--- a/src/renderer/gpu_engine/gl/tvgGlRenderer.cpp
++++ b/src/renderer/gpu_engine/gl/tvgGlRenderer.cpp
+@@ -920,6 +920,7 @@
+ 
+     mRootTarget.viewport = {{0, 0}, {int32_t(this->surface.w), int32_t(this->surface.h)}};
+     mRootTarget.init(this->surface.w, this->surface.h, mTargetFboId);
++    mDamageAll = true; //a root target of its own, new: nothing of the last frame in it
+ 
+     return ret;
+ }
+@@ -947,6 +948,14 @@
+ 
+     task->mClearBuffer = mClearBuffer;
+     task->setTargetViewport({{0, 0}, {int32_t(surface.w), int32_t(surface.h)}});
++    if (mPartial) {
++        // what changed, in the root's GL coordinates, which start at its bottom
++        task->mPartial = true;
++        if (mDrawn.valid()) {
++            const int32_t h = int32_t(surface.h);
++            task->mPartialRegion = {{mDrawn.min.x, h - mDrawn.max.y}, {mDrawn.max.x, h - mDrawn.min.y}};
++        }
++    }
+ 
+     if (mGpuBuffer.flushToGPU()) {
+         mGpuBuffer.bind();
+@@ -1017,6 +1026,18 @@
+ {
+     if (mRootTarget.invalid()) return false;
+ 
++    {
++        ScopedLock lock(mDamageKey);
++        RenderRegion full{{0, 0}, {int32_t(surface.w), int32_t(surface.h)}};
++        mPartial = !mDamageAll && !mEffectsSeen;
++        mDrawn = mPartial ? RenderRegion::intersect(mDamage, full) : full;
++        if (mPartial && mDrawn.invalid()) mDrawn = {};
++        mDrewAll = !mPartial;
++        mDamage = {};
++        mDamageAll = false;
++        mEffectsSeen = false;
++    }
++
+     currentContext();
+     if (mPrograms.empty()) initShaders();
+     mRenderPassStack.push(new GlRenderPass(&mRootTarget));
+@@ -1037,6 +1058,8 @@
+     if (currentPass()->isEmpty()) return nullptr;
+ 
+     vp.intersect(currentPass()->getViewport());
++    // drawing in part, only what changed: what's outside it is skipped too (renderShape)
++    if (mPartial && !(flags & CompositionFlag::PostProcessing)) vp.intersect(mDrawn);
+ 
+     mComposeStack.push(new GlCompositor(vp, flags));
+     return mComposeStack.last();
+@@ -1083,6 +1106,7 @@
+ 
+ void GlRenderer::prepare(RenderEffect* effect, const Matrix& transform)
+ {
++    mEffectsSeen = true; //drawn whole this frame: see mPartial
+     // we must be sure, that we have intermediate FBOs
+     if (mBlendPool.count < 1) mBlendPool.push(new GlRenderTargetPool(surface.w, surface.h));
+     if (mBlendPool.count < 2) mBlendPool.push(new GlRenderTargetPool(surface.w, surface.h));
+@@ -1138,6 +1162,7 @@
+     if (!sdata) return false;
+ 
+     if (currentPass()->isEmpty() || !sdata->validFill) return true;
++    if (mPartial && !shapeRegion(sdata).intersected(mDrawn)) return true; //nothing changed there
+ 
+     auto vp = currentPass()->getViewport();
+     auto bbox = sdata->geometry.viewport;
+@@ -1198,6 +1223,7 @@
+ {
+     auto sdata = static_cast<GlShape*>(data);
+     if (currentPass()->isEmpty() || (!sdata->validFill && !sdata->validStroke)) return true;
++    if (mPartial && !shapeRegion(sdata).intersected(mDrawn)) return true; //nothing changed there
+ 
+     auto bbox = sdata->geometry.viewport;
+     bbox.intersect(currentPass()->getViewport());
+@@ -1245,6 +1271,7 @@
+ {
+     auto sdata = static_cast<GlShape*>(data);
+     if (!sdata) return;
++    addDamage(shapeRegion(sdata)); //where it was, to be drawn again without it
+     auto ownsTexture = sdata->texId && (sdata->texStamp == mTextures.stamp);
+     if (ownsTexture) disposeTexture(mTextures.release(sdata->texSource, sdata->texFilter, sdata->texId));
+     delete sdata;
+@@ -1253,14 +1280,17 @@
+ RenderData GlRenderer::prepare(RenderSurface* image, RenderData data, const Matrix& transform, const Array<RenderData>& clips, uint8_t opacity, FilterMethod filter, RenderUpdateFlag flags)
+ {
+     //TODO: redefine GlImage.
+-    if (opacity == 0) return data;
++    if (opacity == 0) {
++        if (data && flags != RenderUpdateFlag::None) addDamage(shapeRegion(static_cast<GlShape*>(data))); //gone
++        return data;
++    }
+ 
+     auto sdata = static_cast<GlShape*>(data);
+     if (!sdata) sdata = new GlShape;
+ 
+     auto cacheStale = sdata->texId && (sdata->texStamp != mTextures.stamp);
+     if (flags == RenderUpdateFlag::None && !cacheStale) return data;
+-
++    if (data) addDamage(shapeRegion(sdata)); //where it was
+     sdata->validFill = false;
+ 
+     sdata->viewWd = static_cast<float>(surface.w);
+@@ -1289,6 +1319,7 @@
+         sdata->clips.clear();
+         sdata->clips.push(clips);
+     }
++    addDamage(shapeRegion(sdata)); //and where it is
+ 
+     return sdata;
+ }
+@@ -1302,6 +1333,7 @@
+         flags = RenderUpdateFlag::All;
+     }
+ 
++    if (flags != RenderUpdateFlag::None && data) addDamage(shapeRegion(sdata)); //where it was
+     if ((opacity == 0 && !clipper) || flags == RenderUpdateFlag::None) return sdata;
+ 
+     sdata->viewWd = static_cast<float>(surface.w);
+@@ -1334,6 +1366,7 @@
+         sdata->clips.clear();
+         sdata->clips.push(clips);
+     }
++    addDamage(shapeRegion(sdata)); //and where it is now
+ 
+     return sdata;
+ }
+@@ -1354,19 +1387,48 @@
+ }
+ 
+ 
+-void GlRenderer::damage(TVG_UNUSED RenderData rd, TVG_UNUSED const RenderRegion& region)
++void GlRenderer::damage(TVG_UNUSED RenderData rd, const RenderRegion& region)
+ {
+-    //TODO
++    addDamage(region);
+ }
+ 
+ 
+-bool GlRenderer::partial(bool disable)
++//its children's changes are told by its own damage(): drawing a bit more, then, is no harm
++bool GlRenderer::partial(TVG_UNUSED bool disable)
+ {
+-    //TODO
+     return false;
+ }
+ 
+ 
++void GlRenderer::addDamage(const RenderRegion& region)
++{
++    if (region.invalid()) return;
++    ScopedLock lock(mDamageKey);
++    if (mDamage.invalid()) mDamage = region;
++    else mDamage.add(region);
++}
++
++
++//where a shape or picture is drawn, a pixel round
++RenderRegion GlRenderer::shapeRegion(GlShape* sdata)
++{
++    if (!sdata) return {};
++    auto bounds = sdata->geometry.getBounds();
++    if (bounds.invalid()) return {};
++    return {{bounds.min.x - 1, bounds.min.y - 1}, {bounds.max.x + 1, bounds.max.y + 1}};
++}
++
++
++int32_t GlRenderer::damaged(RenderRegion* regions, uint32_t max)
++{
++    if (mDrewAll) return -1;
++    if (mDrawn.invalid()) return 0;
++    if (max == 0) return -1;
++    regions[0] = mDrawn;
++    return 1;
++}
++
++
+ bool GlRenderer::intersectsShape(RenderData data, TVG_UNUSED const RenderRegion& region)
+ {
+     if (!data) return false;
+--- a/src/renderer/gpu_engine/gl/tvgGlRenderer.h
++++ b/src/renderer/gpu_engine/gl/tvgGlRenderer.h
+@@ -180,6 +180,7 @@
+     //partial rendering
+     void damage(RenderData rd, const RenderRegion& region) override;
+     bool partial(bool disable) override;
++    int32_t damaged(RenderRegion* regions, uint32_t max) override;
+ 
+     static GlRenderer* gen(uint32_t threads, EngineOption op);
+     static bool term();
+@@ -240,6 +241,21 @@
+ 
+     BlendMethod mBlendMethod = BlendMethod::Normal;
+     bool mClearBuffer = false;
++
++    /* Partial rendering. The root target is the engine's own and keeps the last frame, so only
++       what changed since -- as one rectangle, or everything after the target changed -- is
++       cleared and drawn again there, compositions no bigger than that and paints outside it
++       skipped; then the root's put on the target whole, as the window's buffers don't keep it.
++       Not while a scene has effects, which read round each pixel. */
++    RenderRegion mDamage{};
++    bool mDamageAll = true;
++    bool mPartial = false;
++    RenderRegion mDrawn{};
++    bool mDrewAll = true;
++    bool mEffectsSeen = false;
++    Key mDamageKey;
++    void addDamage(const RenderRegion& region);
++    static RenderRegion shapeRegion(GlShape* sdata);
+ };
+ 
+ #endif /* _TVG_GL_RENDERER_H_ */
 --- a/src/renderer/gpu_engine/wg/tvgWgCommon.cpp
 +++ b/src/renderer/gpu_engine/wg/tvgWgCommon.cpp
 @@ -35,7 +35,10 @@

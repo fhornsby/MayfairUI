@@ -306,13 +306,12 @@ What's still to be done, that I know of:
 - Scrolling a `ScrollPane` when something's dragged near its edge. `TextView` does it.
 
 **Rendering**
-- Drawing only what changed on the OpenGL renderer, which draws straight into the window's own
-  buffers, which don't keep the last frame. It draws every frame whole.
-- WebGPU draws a change whole-window size, as it always did, while a scene with effects (a
-  popup's shadow, a blur) is on screen: effects read round each pixel, so they can't be drawn
-  into targets the size of only what changed.
-- A change at each end of the window redraws all between them on WebGPU: it's kept as one
-  rectangle, where the CPU renderer keeps a list.
+- Telling the compositor which part of a frame changed, on the OpenGL and WebGPU renderers: they
+  draw only that, but hand over the whole window, as SDL's swap and wgpu's present take no damage.
+- WebGPU and OpenGL redraw the whole window, as they always did, while a scene with effects (a
+  popup's shadow, a blur) is on screen: effects read round each pixel.
+- A change at each end of the window redraws all between them on WebGPU and OpenGL: it's kept as
+  one rectangle, where the CPU renderer keeps a list.
 
 **Desktop**
 - A settings source for to replace GSettings, reducing dependency on GNOME.
