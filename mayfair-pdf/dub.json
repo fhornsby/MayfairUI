@@ -8,8 +8,8 @@
 	"name": "mayfair-pdf",
 	"targetType": "library",
 	"dependencies": {
-		"mayfair": {
-			"path": "../mayfair"
+		"mayfairui:mayfair": {
+			"path": ".."
 		}
 	},
 	"preGenerateCommands": [

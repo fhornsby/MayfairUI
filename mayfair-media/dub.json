@@ -8,8 +8,8 @@
 	"name": "mayfair-media",
 	"targetType": "library",
 	"dependencies": {
-		"mayfair": {
-			"path": "../mayfair"
+		"mayfairui:mayfair": {
+			"path": ".."
 		}
 	},
 	"toolchainRequirements": {

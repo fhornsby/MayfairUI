@@ -8,8 +8,8 @@
 	"name": "mayfair-gstreamer",
 	"targetType": "library",
 	"dependencies": {
-		"mayfair-media": {
-			"path": "../mayfair-media"
+		"mayfairui:mayfair-media": {
+			"path": ".."
 		}
 	},
 	"libs-posix": [
