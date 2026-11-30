@@ -1,1 +1,3 @@
 /.dub/
+# What building the subpackages for an app that fetches them as mayfairui:... leaves
+libmayfairui_*.a
