@@ -26,6 +26,7 @@ struct Theme
     enum Duration button_press_time   = 90.msecs;  // how long Enter or Escape shows a button pressed
 
     enum float text_field_width          = 200;  // points, before any growing or shrinking
+    enum float text_field_min_width      = 80;   // and the least it shrinks to, short of room
     enum float caret_width               = 1.5;
     enum Duration caret_blink_time       = 1000.msecs; // one on and one off
     enum int caret_blink_count           = 10;  // blinks before it holds still, as GNOME's does
@@ -40,6 +41,12 @@ struct Theme
     enum float scroll_bar_reach          = 14;  // points in from the edge the pointer takes hold of a bar in
     enum float scroll_bar_min_length     = 24;  // points: the least a thumb shrinks to, however long the content
     enum Duration scroll_bar_fade_time   = 200.msecs;
+
+    // A DynamicSidebar: see mayfair.widgets.dynamicsidebar
+    enum float sidebar_content_min_width = 360;  // points beside the sidebar, below which it's tucked away
+    enum Duration sidebar_slide_time     = 220.msecs; // how long it takes to slide out over the page, or away
+    enum float sidebar_shadow_width      = 14;   // points, of the shadow it casts on the page while it's out
+    enum float sidebar_shadow_alpha      = 70;   // and how dark that is at its darkest, of 255
     enum Duration scroll_bar_widen_time  = 100.msecs;
     enum Duration scroll_bar_linger_time = 1000.msecs; // shown after the last scroll or movement
     enum float scroll_ease_time          = 0.03;  // seconds: how quickly a wheel's notch is eased into: most of the way in 70 ms

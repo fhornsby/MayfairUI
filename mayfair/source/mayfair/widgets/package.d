@@ -36,6 +36,8 @@ public import mayfair.widgets.listview;
 public import mayfair.widgets.tableview;
 public import mayfair.widgets.treeview;
 public import mayfair.widgets.titlebar;
+public import mayfair.widgets.breadcrumbs;
+public import mayfair.widgets.dynamicsidebar;
 public import mayfair.widgets.input;
 public import mayfair.widgets.styling;
 

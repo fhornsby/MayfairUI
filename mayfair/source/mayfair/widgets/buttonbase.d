@@ -130,6 +130,9 @@ public:
             _action.fire();
         if (_onAction)
             _onAction();
+        // And what it's in hears that it did (see Widget.descendantFired)
+        for (auto p = parent; p; p = p.parent)
+            p.tellFired(this);
     }
 
     /// Whether it's pressed in and will fire when let go: held down with the pointer still over it,

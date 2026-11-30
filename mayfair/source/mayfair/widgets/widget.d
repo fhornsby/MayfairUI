@@ -1023,6 +1023,16 @@ protected:
         pseudoClassChanged(this, pc, on);
     }
 
+    /*
+        A button somewhere below this widget fired -- `source`, clicked, or pressed with the
+        keyboard -- told to each widget above it in turn: for a container that does something
+        about a choice made in it, as a DynamicSidebar slides away once a place in it is chosen.
+    */
+    void descendantFired(Widget source) {}
+
+    /// Tells this widget that `source` fired (see descendantFired): for ButtonBase.
+    package(mayfair) final void tellFired(Widget source) { descendantFired(source); }
+
     /// A widget's own response to the mouse, FLTK's handle(). Runs after any handler the app set
     /// with onMouse...(), unless that consumed the event. Consume what this uses, so it goes no further.
     void handleMouse(ref MouseEvent event) {}
@@ -1187,8 +1197,10 @@ package:
         What that can't do is let it be squeezed: JavaFX sizes a container from its children's
         preferred sizes but will shrink a stretched child to its min when the container's made
         smaller, and flexbox has nothing across that says both, as flex-basis and flex-shrink do
-        along. So a stretched widget with a preferred size set stays at least that big. One sized
-        from its content, as controls are, has nothing to stay at, and shrinks as JavaFX's does.
+        along. So a stretched widget with a preferred size set stays at least that big, unless it
+        has a min set too, which it can be squeezed to: a field 420 wide that'll go to 120 in a
+        narrow window. One sized from its content, as controls are, has nothing to stay at, and
+        shrinks as JavaFX's does.
     */
     final void place(float grow, bool stretchWidth, bool stretchHeight, YGAlign alignSelf,
                      float across = 0) nothrow @nogc
@@ -1807,8 +1819,10 @@ private void applyAxis(alias setSize, alias setAuto, alias setMin, alias setMax)
         max = pref;
     if (stretch)
     {
+        // Its preferred size the least it can be, as place() says -- unless it has a min of its
+        // own, which is how small it can be squeezed
         setAuto(node);
-        if (pref == pref && !(pref <= min))
+        if (pref == pref && min != min)
             min = pref;
     }
     else if (pref == pref)

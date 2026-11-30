@@ -15,6 +15,7 @@ mayfair-test-*
 *.obj
 *.lst
 /libmayfair.a
+/libmayfairui_mayfair.a
 # Native dependencies: built or downloaded by vendor/build.sh
 /vendor/build/
 /vendor/wgpu-native/

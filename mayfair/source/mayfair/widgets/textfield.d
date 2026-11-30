@@ -181,13 +181,20 @@ private string singleLine(string text)
     return text;
 }
 
-/// Yoga asking how big the field wants to be: a set width, since a field that grew as it was typed
-/// into would move everything around it, and one line high. Growing to fill a row still works.
+/*
+    Yoga asking how big the field wants to be: a set width, since a field that grew as it was typed
+    into would move everything around it, and one line high. Growing to fill a row still works.
+    With less room than that, it takes what there is, down to Theme.text_field_min_width, rather
+    than spilling over what's beside it -- its text scrolls inside it as it's typed anyway.
+*/
 private extern(C) YGSize measureTextField(YGNodeConstRef node, float width, YGMeasureMode widthMode,
                                           float height, YGMeasureMode heightMode) nothrow @nogc
 {
     auto self = cast(TextField) YGNodeGetContext(node);
     if (!self)
         return YGSize(0, 0);
-    return YGSize(Theme.text_field_width, self.font.lineHeight);
+    float w = Theme.text_field_width;
+    if (widthMode != YGMeasureModeUndefined && width == width && width < w)
+        w = width > Theme.text_field_min_width ? width : Theme.text_field_min_width;
+    return YGSize(w, self.font.lineHeight);
 }

@@ -880,7 +880,7 @@ bool restyle(Scene scene, Widget w)
     void from(Stylesheet sheet, StyleOrigin origin)
     {
         if (sheet)
-            gather(sheet, origin, sheetOrder++, w, scheme, found);
+            gather(sheet, origin, sheetOrder++, w, scheme, scene, found);
     }
     from(scene.userAgentStylesheet ? scene.userAgentStylesheet : defaultUserAgentStylesheet, StyleOrigin.userAgent);
     foreach (sheet; scene.stylesheets.sheets)
@@ -944,16 +944,25 @@ bool restyle(Scene scene, Widget w)
     return changed;
 }
 
-void gather(Stylesheet sheet, StyleOrigin origin, uint sheetOrder, Widget w, ColourScheme scheme, ref Candidate[] found)
+void gather(Stylesheet sheet, StyleOrigin origin, uint sheetOrder, Widget w, ColourScheme scheme, Scene scene,
+            ref Candidate[] found)
 {
     void consider(const(Stylesheet.Entry)[] entries)
     {
         foreach (ref e; entries)
         {
             const rule = &sheet.data.rules[e.rule];
-            if ((rule.media == MediaQuery.dark && scheme != ColourScheme.dark)
-                || (rule.media == MediaQuery.light && scheme != ColourScheme.light))
+            if ((rule.media.scheme == SchemeQuery.dark && scheme != ColourScheme.dark)
+                || (rule.media.scheme == SchemeQuery.light && scheme != ColourScheme.light))
                 continue;
+            if (rule.media.byWidth)
+            {
+                // Noted whether it applies now or not, for the scene to restyle as the window's
+                // width crosses it (see Scene.noteWidth)
+                scene.addWidthBreakpoints(rule.media);
+                if (!rule.media.fitsWidth(scene.width))
+                    continue;
+            }
             const selector = &rule.selectors[e.selector];
             if (!matches(*selector, e.pseudo, selector.parts.length - 1, w))
                 continue;

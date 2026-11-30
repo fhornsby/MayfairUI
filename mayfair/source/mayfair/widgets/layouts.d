@@ -209,10 +209,65 @@ protected:
         h = YGNodeLayoutGetHeight(cell);
         if (width == width && width < w)
         {
+            // Sized by what's in it rather than stretched to the cell, for the while: stretched,
+            // it would be the cell's width whatever it holds, and what can't be squeezed that far
+            // wouldn't show
+            const alignSelf = YGNodeStyleGetAlignSelf(child.node);
+            YGNodeStyleSetAlignSelf(child.node, YGAlignFlexStart);
             YGNodeStyleSetMaxWidth(cell, width < 0 ? 0 : width);
             YGNodeCalculateLayout(cell, float.nan, float.nan, YGDirectionLTR);
             w = width;
             h = YGNodeLayoutGetHeight(cell);
+            // Unless it can't be squeezed that far: then as wide as it still is, so what's around
+            // it knows -- a title bar, how narrow the window can go (see minCellWidth)
+            const least = YGNodeLayoutGetWidth(child.node) + YGNodeLayoutGetMargin(child.node, YGEdgeLeft)
+                        + YGNodeLayoutGetMargin(child.node, YGEdgeRight);
+            if (least > w)
+                w = least;
+            YGNodeStyleSetAlignSelf(child.node, alignSelf);
+        }
+    }
+
+    /*
+        The least width `child` can be squeezed to: what it takes up when its cell's given none,
+        as far as it can shrink -- a text field to its least, a row of buttons not at all.
+    */
+    final float minCellWidth(Widget child) nothrow @nogc
+    {
+        float w, h;
+        measureCell(child, 0, w, h);
+        // Measured at nothing, the layouts inside have their cells sized for that; and measured
+        // again as it'll be laid out, Yoga would answer from what it remembers, leaving them so
+        forgetMeasurements(child);
+        return w;
+    }
+
+    /*
+        Has Yoga measure the layouts in `w` -- it, and those inside it -- afresh next time, rather
+        than from what it remembers: for after they've been measured for something other than
+        what they'll be laid out in. Each layout's cells are its own to change meanwhile, so the
+        change isn't taken for one of its children's.
+    */
+    final void forgetMeasurements(Widget w) nothrow @nogc
+    {
+        placingCells = true;
+        scope (exit) placingCells = false;
+        forget(w);
+    }
+
+    // `w`'s own cell is its layout's, which has said it's placing it; the cells inside it, if
+    // it's a layout, are its own
+    private static void forget(Widget w) nothrow @nogc
+    {
+        auto layout = cast(CustomLayout) w;
+        if (layout)
+            layout.placingCells = true;
+        foreach (c; w.children)
+            forget(c);
+        if (layout)
+        {
+            layout.placingCells = false;
+            YGNodeMarkDirty(layout.node);
         }
     }
 

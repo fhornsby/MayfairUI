@@ -844,6 +844,56 @@
 }
 
 /*
+    Breadcrumbs: flat buttons with arrows between, the place you're in bold, and the rest quieter
+    until the pointer's on one.
+*/
+.breadcrumbs {
+    gap: 0;
+}
+
+.crumb {
+    --face: transparent;
+    padding: 4 8;
+    colour: var(--prompt-text);
+    graphic-text-gap: 6;
+}
+
+.crumb > .icon {
+    icon-colour: var(--prompt-text);
+}
+
+.crumb:hover, .crumb.menu-button:showing {
+    --face: var(--row-hover);
+    colour: var(--text);
+}
+
+.crumb:hover > .icon {
+    icon-colour: var(--text);
+}
+
+.crumb.current {
+    colour: var(--text);
+    font-weight: 600;
+}
+
+.crumb.current > .icon {
+    icon-colour: var(--text);
+}
+
+.crumb-separator {
+    icon-size: 12;
+    icon-colour: var(--prompt-text);
+}
+
+/*
+    A DynamicSidebar's sidebar, out over the page while the window's too narrow for both: on the
+    window's own background, so the page doesn't show through it, whatever it has beside the page.
+*/
+.dynamic-sidebar > :overlay {
+    background-colour: var(--background);
+}
+
+/*
     The title bar Mayfair draws, when it draws one: the window's title in the middle, bold, on a
     band a shade off the window's own, with a line under it. Everything in it fades a little while
     the window hasn't focus, as GNOME's do.

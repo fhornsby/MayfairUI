@@ -69,12 +69,20 @@ and adds the toolkit around them.
   progress bars, combo boxes, menus, dialogs, tabs, list, tree and table views (virtualised, so
   they scale to large data), a navigation sidebar, a scroll pane, a split pane, a canvas, images, icons, Lottie
   animations, and LiteWebView for simple HTML.
+- **Narrow windows:** `DynamicSidebar` keeps a sidebar beside the page while there's room, and
+  below that tucks it away behind a button for the title bar, sliding it out over the page and
+  away again at a press outside it, Escape, or a place chosen in it. `Breadcrumbs` shows a path
+  as buttons, as many as fit, with the rest behind a "…" menu. What's in the title bar is
+  squeezed rather than drawn over its buttons, and the window can't be made narrower than the
+  bar needs.
 - **GPU views:** `GpuView` is drawn by the app itself, with WebGPU: a 3D view, a CAD model, a
   game. It draws into a texture on the window's own GPU, which goes in the window in its place
   among the other widgets, under what's laid over it, without being copied.
 - **Layout:** rows, columns, grids, docks and flexbox (Yoga).
-- **Styling:** CSS, with variables. The default theme follows the desktop's light or dark mode,
-  its icon theme, where it puts the title-bar buttons, and how it smooths text.
+- **Styling:** CSS, with variables, and `@media` rules by colour scheme and by window width
+  (`min-width`, `max-width`), which come and go as the window's resized. The default theme follows
+  the desktop's light or dark mode, its icon theme, where it puts the title-bar buttons, and how
+  it smooths text.
 - **Properties:** observable properties that can be listened to, mapped and bound to each other.
 - **Actions:** what an app can do -- Save, Undo, Zoom In -- as `Action`s, each with its name, icon,
   shortcut and whether it can be done now. Menu items, buttons and the keyboard share one, so

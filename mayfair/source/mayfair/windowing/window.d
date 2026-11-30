@@ -315,6 +315,7 @@ package(mayfair):
     bool frameChanged;         // maximised, restored, fullscreen or resized: the frame and shape to see to
 
     int _minWidth = -1, _minHeight = -1;             // the window's inside; 0 for none, -1 for the default
+    int _barLeast;                                   // the title bar's least width, as last applied
     int _maxWidth, _maxHeight;                        // the same; 0 for none
     double _lastTouchpad = -1;                        // when a touchpad last scrolled it: see scrollKind()
     int _openWidth, _openHeight;                      // the size it was made at, which caps the default minimum
@@ -448,6 +449,7 @@ package(mayfair):
         _scene.attach(renderer.canvas);
         _scene.platformColourScheme = systemColourScheme();
         applyTranslucency(); // before it's styled, as the theme styles :translucent
+        noteWidth(); // and its width, for @media (max-width) and the like
         applyCss(_scene); // styled before it's first laid out
         updateScale(); // needs both the window and the scene, so it goes after the two of them
         updateRefreshRate();
@@ -854,6 +856,7 @@ package(mayfair):
 
     /// 2. Update, after the input and the animations: restyling, and what SDL's to be told.
     void afterInput() {
+        noteWidth(); // a resize can bring in, or take away, @media (max-width) rules
         applyCss(_scene); // what the input and animations changed, restyled before layout
         updateTextInput();
         if (_scene.takePaintRequest())
@@ -862,6 +865,14 @@ package(mayfair):
             needsLayout = true;
         foreach (s; popupSurfaces)
             s.hideIfUnused(); // menus' windows that nothing's been shown in again
+    }
+
+    // Tells the scene how wide the window is now, inside its frame, in points (see Scene.width)
+    void noteWidth() {
+        int w, h;
+        SDL_GetWindowSizeInPixels(sdl, &w, &h);
+        const points = w / scale - 2 * _scene.frameMargin;
+        _scene._setWidth(points > 0 ? points : 0);
     }
 
     /*
@@ -921,6 +932,17 @@ package(mayfair):
     /// 4. Paint: updates the ThorVG scene to match the layout. ThorVG only re-processes paints that changed.
     void paint() nothrow @nogc {
         _scene.paint(viewWidth / scale, viewHeight / scale);
+        // What's in the title bar can change how narrow the window can go (see applySizeLimits):
+        // worked out as it's arranged, which painting does
+        if (auto bar = _scene.titleBar) {
+            import std.math : ceil;
+            const least = cast(int) ceil(bar.leastWidth);
+            if (least != _barLeast) {
+                trace("window the title bar's least width is %d", least);
+                _barLeast = least;
+                applySizeLimits();
+            }
+        }
         needsPresent = true;
         foreach (s; popupSurfaces)
             if (s.shown)
@@ -1090,13 +1112,17 @@ package(mayfair):
     }
 
     // The size limits on the window, if there is one yet: the frame's margin on each side of each
-    void applySizeLimits() {
+    void applySizeLimits() nothrow @nogc {
         if (!sdl)
             return;
         int limit(int v) { return v > 0 ? v + 2 * _margin : 0; }
         // The default minimum, where none's been set: no bigger than it opened
         static int orDefault(int set, int fallback, int opened) { return set >= 0 ? set : fallback < opened ? fallback : opened; }
-        const minWidth = orDefault(_minWidth, cast(int) Theme.window_min_width, _openWidth);
+        // Never narrower than the title bar can be squeezed to, whatever's been set: its ends
+        // would meet, and what's in them be drawn over each other
+        auto minWidth = orDefault(_minWidth, cast(int) Theme.window_min_width, _openWidth);
+        if (_barLeast > minWidth)
+            minWidth = _barLeast;
         const minHeight = orDefault(_minHeight, cast(int) Theme.window_min_height, _openHeight);
         SDL_SetWindowMinimumSize(sdl, limit(minWidth), limit(minHeight));
         SDL_SetWindowMaximumSize(sdl, limit(_maxWidth), limit(_maxHeight));

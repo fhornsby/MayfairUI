@@ -6,6 +6,7 @@ import mayfair.accessibility;
 import mayfair.layout;
 import mayfair.properties;
 import mayfair.widgets.button;
+import mayfair.widgets.dynamicsidebar : DynamicSidebar;
 import mayfair.widgets.buttonbase;
 import mayfair.widgets.icon;
 import mayfair.widgets.input;
@@ -66,7 +67,7 @@ public:
         _end.setAlignment(Pos.centreRight);
         _titleLabel = new Label(title);
         _titleLabel.styleClass.add("title");
-        _centre = new Stack();
+        _centre = new Centre();
         _centre.add(_titleLabel);
         adopt(_start);
         adopt(_centre);
@@ -87,6 +88,14 @@ public:
         background is then the layers after those.
     */
     mixin(declareProperty!(Widget, "sidebar", "null", q{ invalidate(); }));
+
+    /*
+        Whether what's at its start starts where the sidebar ends, rather than at the window's
+        edge: back and forward buttons over the page they're for, as Finder and GNOME Files have
+        them. They follow the sidebar as it's resized, hidden and shown, and as a DynamicSidebar
+        tucks it away, when they move to the edge.
+    */
+    mixin(declareProperty!(bool, "startAfterSidebar", "false", q{ childLayoutChanged(); }));
 
     /// How many of its background's layers, from the first, are drawn over the sidebar: 0 for none.
     mixin(declareStyleableProperty!(float, "sidebarLayers", "sidebar-layers", "0", q{ invalidate(); }));
@@ -189,7 +198,9 @@ protected:
     override void beforeArranging(float x, float y, float w, float h) nothrow @nogc
     {
         float edge = 0;
-        if (_sidebar && _sidebar.visible)
+        // A DynamicSidebar's, tucked away or out over the page, isn't beside the bar
+        auto dynamic = _sidebar ? cast(DynamicSidebar) _sidebar.parent : null;
+        if (_sidebar && _sidebar.visible && !(dynamic && dynamic.collapsed))
         {
             const b = _sidebar.boundsInScene;
             if (b.width > 0)
@@ -200,6 +211,8 @@ protected:
         {
             sidebarEdge = edge;
             invalidate();
+            if (_startAfterSidebar)
+                arrangeNeeded = true; // the start moves with it
         }
     }
 
@@ -219,13 +232,38 @@ protected:
         if (eh > h) h = eh;
     }
 
+    /*
+        The least it can be squeezed to, in points, padding and all: both ends, and the middle as
+        narrow as what's in it goes. The window's kept at least this wide (see Window), so the ends
+        never meet, whatever's put in them.
+    */
+    public final float leastWidth() const nothrow @nogc { return _leastWidth; }
+
+    /*
+        The same, less the sidebar, when the start's after it: what it needs beside the sidebar.
+        For a DynamicSidebar, which tucks the sidebar away below the width it needs both.
+    */
+    public final float leastWidthBeside() const nothrow @nogc { return _leastWidthBeside; }
+
     override void arrange(float width, float height) nothrow @nogc
     {
         float sw, sh, cw, ch, ew, eh;
         measureCell(_start, float.nan, sw, sh);
         measureCell(_end, float.nan, ew, eh);
+        // After the sidebar, if it says so: the sidebar's edge is from the bar's own, and the
+        // start is inside its padding
+        const padLeft = YGNodeLayoutGetPadding(node, YGEdgeLeft);
+        float offset = _startAfterSidebar ? sidebarEdge - padLeft : 0;
+        if (offset < 0)
+            offset = 0;
+        _leastWidthBeside = sw + ew + 2 * gap + minCellWidth(_centre)
+                          + padLeft + YGNodeLayoutGetPadding(node, YGEdgeRight);
+        // A sidebar that can't be tucked away is always beside it, and the window can't go narrower
+        auto dynamic = _sidebar ? cast(DynamicSidebar) _sidebar.parent : null;
+        _leastWidth = _leastWidthBeside + (dynamic ? 0 : offset);
         measureCell(_centre, float.nan, cw, ch);
-        layoutCell(_start, 0, 0, sw, height);
+        layoutCell(_start, offset, 0, sw, height);
+        sw += offset;
         layoutCell(_end, width - ew, 0, ew, height);
         // In the middle of the whole bar, unless that would cover either end
         const left = sw + gap, right = width - ew - gap;
@@ -323,6 +361,7 @@ private:
     enum gap = 12; // points kept between the title and either end
     Row _start, _end;
     Stack _centre;
+    float _leastWidth = 0, _leastWidthBeside = 0;
     Label _titleLabel;
     Widget _shownTitleWidget;
     WindowButton[] _windowButtons;
@@ -431,4 +470,13 @@ private string buttonLayout()
     if (!layout.length)
         layout = Desktop.settings.buttonLayout;
     return layout;
+}
+
+/*
+    The middle of the bar, clipped to itself: given less room than what's in it wants, that's
+    squeezed if it can be, and cut off if it can't, rather than drawn over the buttons either side.
+*/
+private final class Centre : Stack
+{
+    override void mounted() nothrow { clipChildren(); }
 }

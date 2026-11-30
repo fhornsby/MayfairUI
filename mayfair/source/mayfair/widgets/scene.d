@@ -191,6 +191,21 @@ public:
     /// A theme to use in place of the built-in one. JavaFX's Scene.userAgentStylesheet.
     mixin(declareProperty!(Stylesheet, "userAgentStylesheet", "null", q{ restyleAll(); }));
 
+    /*
+        How wide the window is, inside its frame, in points: what stylesheets' @media (min-width)
+        and (max-width) rules go by, as a browser's go by its viewport. Set as each update starts,
+        before it's styled, so a rule that comes or goes as the window's resized does in the same
+        frame. Watch it for what CSS can't follow -- moving a button into a menu, say:
+
+            scene.widthProperty.addListener((float was, float now) {
+                if ((was < 700) != (now < 700)) ...
+            });
+
+        Width only, as the height seldom decides a layout, and following it would restyle the
+        window over and over as it's dragged.
+    */
+    mixin(declareReadOnlyProperty!(float, "width", "0", q{ widthChanged(); }, "package(mayfair)"));
+
     /// Whether stylesheets' @media (prefers-colour-scheme) rules see it as light or dark: the
     /// desktop's choice, unless it's given one of its own.
     mixin(declareProperty!(ColourScheme, "colourScheme", "ColourScheme.system", q{ restyleAll(); }));
@@ -592,6 +607,52 @@ package(mayfair):
     }
 
     /// Everything to be restyled: a stylesheet or the colour scheme changed.
+    /*
+        The widths that stylesheets' @media rules change at, as styling finds them: the window's
+        width crossing one restyles everything (see width), where a width that changes nothing
+        restyles nothing. Each min-width is where a rule starts to apply; each max-width just past
+        where it stops.
+    */
+    package(mayfair) void addWidthBreakpoints(const MediaQuery media) nothrow
+    {
+        void add(float at)
+        {
+            if (at != at)
+                return;
+            foreach (b; widthBreakpoints)
+                if (b == at)
+                    return;
+            widthBreakpoints ~= at;
+        }
+        add(media.minWidth);
+        add(media.maxWidth == media.maxWidth ? media.maxWidth + 0.001f : float.nan);
+    }
+
+    /*
+        Has `watcher` hear of each press in the window, with what it's on, before anything else
+        does -- but after a menu open, which takes a press outside it to close itself. True from it
+        takes the press, which then does nothing else: how a DynamicSidebar's sidebar, out over the
+        page, slides away at a press outside it, as a menu closes.
+    */
+    package(mayfair) void watchPresses(bool delegate(Widget target) watcher)
+    {
+        foreach (w; pressWatchers)
+            if (w is watcher)
+                return;
+        pressWatchers ~= watcher;
+    }
+
+    /// Stops `watcher` hearing them.
+    package(mayfair) void unwatchPresses(bool delegate(Widget target) watcher) nothrow
+    {
+        foreach (i, w; pressWatchers)
+            if (w is watcher)
+            {
+                pressWatchers = pressWatchers[0 .. i] ~ pressWatchers[i + 1 .. $];
+                return;
+            }
+    }
+
     void restyleAll() nothrow @nogc
     {
         if (!_root)
@@ -739,6 +800,11 @@ package(mayfair):
         hideTooltip();
         if (!grabbed && hidePopupsOver(hovered))
             return;
+        // And one a widget watching presses takes for itself (see watchPresses)
+        if (!grabbed && !buttonsDown)
+            foreach (watcher; pressWatchers.dup)
+                if (watcher(hovered))
+                    return;
         if (!grabbed)
             grabbed = hovered;
         if (!grabbed)
@@ -1277,6 +1343,22 @@ package(mayfair):
 
     float frameMargin = 0, frameRadius = 0;
     float contentWidth = 0, contentHeight = 0; // as of the last layout
+    float[] widthBreakpoints;                  // see addWidthBreakpoints()
+    bool delegate(Widget)[] pressWatchers;     // see watchPresses()
+    float styledWidth = 0;                     // the width the styles were last picked for
+
+    // Restyles everything if the width's crossed one of the stylesheets' breakpoints
+    void widthChanged() nothrow @nogc
+    {
+        const was = styledWidth, now = _width;
+        styledWidth = now;
+        foreach (b; widthBreakpoints)
+            if ((was < b) != (now < b))
+            {
+                restyleAll();
+                return;
+            }
+    }
 
     /*
         Where the window's background should be blurred, as of the last paint: the widgets with

@@ -17,9 +17,10 @@ import mayfair.theme : Colour;
     for a style string an app builds as it goes (Widget.style).
 
     What's understood: type, #id, .class and :pseudo-class selectors, the universal *, the
-    descendant and child (>) combinators, selector lists, !important, comments, and @media
-    (prefers-colour-scheme: dark | light). Anything else is an error: better to hear about a rule
-    that can never apply than to wonder why it doesn't.
+    descendant and child (>) combinators, selector lists, !important, comments, and @media with
+    (prefers-colour-scheme: dark | light), (min-width: ...) and (max-width: ...), joined by `and`,
+    and one inside another. Anything else is an error: better to hear about a rule that can never
+    apply than to wonder why it doesn't.
 */
 struct StylesheetData
 {
@@ -30,11 +31,32 @@ struct Rule
 {
     Selector[] selectors;
     Declaration[] declarations;
-    MediaQuery media;          /// Which colour scheme it's for, if only one
+    MediaQuery media;          /// Which colour scheme and window widths it's for
 }
 
-/// Which colour scheme a rule in an @media block is for: CSS's prefers-color-scheme.
-enum MediaQuery : ubyte { all, dark, light }
+/*
+    What a rule in an @media block asks of where it applies: a colour scheme, as CSS's
+    prefers-color-scheme, and how wide the window is, in points, as min-width and max-width are
+    for a browser's -- both of them inclusive, so (max-width: 799) and (min-width: 800) meet.
+*/
+struct MediaQuery
+{
+    SchemeQuery scheme;          /// Which colour scheme, if only one
+    float minWidth = float.nan;  /// The least window width, if there is one
+    float maxWidth = float.nan;  /// The most, if there is one
+
+    /// Whether it's for a window this wide, in points.
+    bool fitsWidth(float width) const pure nothrow @safe @nogc
+    {
+        return !(minWidth == minWidth && width < minWidth) && !(maxWidth == maxWidth && width > maxWidth);
+    }
+
+    /// Whether it asks anything of the width.
+    bool byWidth() const pure nothrow @safe @nogc { return minWidth == minWidth || maxWidth == maxWidth; }
+}
+
+/// Which colour scheme a rule's for: CSS's prefers-color-scheme.
+enum SchemeQuery : ubyte { all, dark, light }
 
 struct Declaration
 {
@@ -76,7 +98,7 @@ StylesheetData parseStylesheet(string css) pure @safe
 {
     auto p = Parser(css);
     StylesheetData sheet;
-    p.rules(sheet.rules, MediaQuery.all, false);
+    p.rules(sheet.rules, MediaQuery.init, false);
     return sheet;
 }
 
@@ -162,7 +184,7 @@ struct Parser
             }
             if (peek() == '@')
             {
-                atRule(into);
+                atRule(into, media);
                 continue;
             }
             Rule rule;
@@ -175,31 +197,58 @@ struct Parser
         }
     }
 
-    // @media (prefers-colour-scheme: dark) { ... }: the one media query there's a use for
-    void atRule(ref Rule[] into) pure @safe
+    /*
+        @media (prefers-colour-scheme: dark) { ... }, @media (max-width: 800px) { ... }, or both
+        with `and` between: what `outer`, the @media it's in if any, asks as well. A width is in
+        points, whether it's written px or pt or nothing.
+    */
+    void atRule(ref Rule[] into, MediaQuery outer) pure @safe
     {
         at++;
         const keyword = identifier();
         if (keyword != "media")
-            fail("@" ~ keyword ~ " isn't supported: only @media (prefers-colour-scheme: ...)");
-        expect('(');
-        skipSpace();
-        const feature = identifier();
-        if (feature == "prefers-color-scheme")
-            fail("it's spelt prefers-colour-scheme here");
-        if (feature != "prefers-colour-scheme")
-            fail("only @media (prefers-colour-scheme: ...) is supported");
-        expect(':');
-        skipSpace();
-        const scheme = identifier();
-        MediaQuery media;
-        if (scheme == "dark")
-            media = MediaQuery.dark;
-        else if (scheme == "light")
-            media = MediaQuery.light;
-        else
-            fail("prefers-colour-scheme is dark or light, not " ~ scheme);
-        expect(')');
+            fail("@" ~ keyword ~ " isn't supported: only @media");
+        auto media = outer;
+        while (true)
+        {
+            expect('(');
+            skipSpace();
+            const feature = identifier();
+            if (feature == "prefers-color-scheme")
+                fail("it's spelt prefers-colour-scheme here");
+            expect(':');
+            skipSpace();
+            if (feature == "prefers-colour-scheme")
+            {
+                const scheme = identifier();
+                if (scheme == "dark")
+                    media.scheme = SchemeQuery.dark;
+                else if (scheme == "light")
+                    media.scheme = SchemeQuery.light;
+                else
+                    fail("prefers-colour-scheme is dark or light, not " ~ scheme);
+            }
+            else if (feature == "min-width" || feature == "max-width")
+            {
+                const v = number();
+                if (v.unit != Unit.none && v.unit != Unit.px && v.unit != Unit.pt)
+                    fail(feature ~ " is a width, in px or pt");
+                if (feature == "min-width")
+                    media.minWidth = media.minWidth == media.minWidth && media.minWidth > v.number ? media.minWidth : v.number;
+                else
+                    media.maxWidth = media.maxWidth == media.maxWidth && media.maxWidth < v.number ? media.maxWidth : v.number;
+            }
+            else
+                fail("@media takes prefers-colour-scheme, min-width and max-width, not " ~ feature);
+            expect(')');
+            skipSpace();
+            if (peek() == 'a' && peek(1) == 'n' && peek(2) == 'd' && !isNameChar(peek(3)))
+            {
+                at += 3;
+                continue;
+            }
+            break;
+        }
         expect('{');
         rules(into, media, true);
     }
@@ -743,7 +792,22 @@ unittest
     static assert(sheet.rules[2].selectors[0].combinators == [Combinator.descendant]);
     static assert(sheet.rules[2].declarations[0].value.spaced.length == 2);
     static assert(sheet.rules[2].declarations[1].value.layers[1].colour == Colour(255, 255, 255, 136));
-    static assert(sheet.rules[3].media == MediaQuery.dark && sheet.rules[3].declarations[0].value.number == 0.5f);
+    static assert(sheet.rules[3].media.scheme == SchemeQuery.dark && sheet.rules[3].declarations[0].value.number == 0.5f);
+
+    // Widths, joined with `and`, and one @media inside another
+    enum widths = parseStylesheet(`
+        @media (max-width: 800px) { .a { x: 1 } }
+        @media (min-width: 600) and (max-width: 900pt) {
+            .b { x: 2 }
+            @media (prefers-colour-scheme: dark) and (max-width: 700) { .c { x: 3 } }
+        }
+    `);
+    static assert(widths.rules[0].media.maxWidth == 800 && widths.rules[0].media.minWidth != widths.rules[0].media.minWidth);
+    static assert(widths.rules[1].media.minWidth == 600 && widths.rules[1].media.maxWidth == 900);
+    static assert(widths.rules[2].media.minWidth == 600 && widths.rules[2].media.maxWidth == 700
+                  && widths.rules[2].media.scheme == SchemeQuery.dark);
+    static assert(widths.rules[0].media.fitsWidth(800) && !widths.rules[0].media.fitsWidth(801));
+    static assert(!widths.rules[1].media.fitsWidth(599) && widths.rules[1].media.fitsWidth(600));
 
     // derive() of a literal is worked out as it's parsed
     static assert(parseDeclarations("x: derive(#ececec, -30%)")[0].value.colour == Colour(0xa5, 0xa5, 0xa5));
