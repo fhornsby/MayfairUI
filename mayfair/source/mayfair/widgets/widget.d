@@ -1122,13 +1122,20 @@ package:
     bool arrangeNeeded = true;         // for a widget that places its children: they need placing again
     bool placingCells;                 // and it's measuring or placing them itself, right now
 
-    /// Something about the children of a widget that places them has changed: measure and place again.
+    /*
+        Something about the children of a widget that places them has changed: measure and place
+        again. That's done on the next paint pass, so one's asked for -- but this widget isn't
+        drawn again for it: what it draws, its background, hasn't changed, and drawn again it's
+        a window's worth of pixels for a root, each time a label's text changes. One whose drawing
+        follows where its children are invalidates itself when that changes (see TitleBar).
+    */
     final void childLayoutChanged() nothrow @nogc
     {
         arrangeNeeded = true;
         if (YGNodeHasMeasureFunc(node)) // as a CustomLayout's has: Yoga marks no other node dirty by hand
             YGNodeMarkDirty(node);
-        invalidate();
+        if (scene)
+            scene.paintRequested = true;
     }
     final void runRestyled() { restyled(); }
     final void unmountTree() { unmount(); } // for a Scene letting go of its canvas: see Scene.detach
