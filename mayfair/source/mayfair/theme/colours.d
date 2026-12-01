@@ -44,7 +44,7 @@ struct Theme
 
     // A DynamicSidebar: see mayfair.widgets.dynamicsidebar
     enum float sidebar_content_min_width = 360;  // points beside the sidebar, below which it's tucked away
-    enum Duration sidebar_slide_time     = 220.msecs; // how long it takes to slide out over the page, or away
+    enum Duration sidebar_slide_time     = 180.msecs; // how long it takes to slide out over the page, or away
     enum float sidebar_shadow_width      = 14;   // points, of the shadow it casts on the page while it's out
     enum float sidebar_shadow_alpha      = 70;   // and how dark that is at its darkest, of 255
     enum Duration scroll_bar_widen_time  = 100.msecs;

@@ -59,15 +59,6 @@ public:
         _toggle.setFocusTraversable(false);
         _toggle.setVisible(false); // only while it's collapsed
         _toggle.onAction({ _toggle.selected ? showSidebar() : hideSidebar(); });
-        _slide = new Transition(Theme.sidebar_slide_time, (double t) {
-            _out = cast(float) t;
-            childLayoutChanged();
-        }).interpolator(Interpolator.easeOut);
-        _slide.onFinished({
-            // Gone from sight: from screen readers and the keyboard too
-            if (_collapsed && !_sidebarShown && _sidebar)
-                _sidebar.setVisible(false);
-        });
         adopt(_shadow);
         if (content)
             setContent(content);
@@ -106,7 +97,7 @@ public:
         _toggle.setSelected(true);
         if (scene)
             scene.watchPresses(&pressed);
-        _slide.playForward();
+        moveSidebar();
     }
 
     /// Slides it away again.
@@ -118,7 +109,7 @@ public:
         _toggle.setSelected(false);
         if (scene)
             scene.unwatchPresses(&pressed);
-        _slide.playReverse();
+        moveSidebar();
     }
 
     /// Out if it's away, and away if it's out.
@@ -187,25 +178,22 @@ protected:
         else if (collapse == _collapsed)
             _wantCollapsed = collapse;
         const shadow = Theme.sidebar_shadow_width;
-        if (!collapse)
+        if (!_positioned)
         {
-            if (_sidebar)
-                layoutCell(_sidebar, 0, 0, sw, height);
-            if (_content)
-                layoutCell(_content, sw, 0, width > sw ? width - sw : 0, height);
-            layoutCell(_shadow, -shadow, 0, shadow, height);
-            return;
+            _docked = _out = collapse ? 0 : 1;
+            _positioned = true;
         }
-        // Over the page, as far out as it's slid, its shadow along its edge
+        const inset = sw * _docked;
         const x = -(sw + shadow) * (1 - _out);
         if (_content)
-            layoutCell(_content, 0, 0, width, height);
+            layoutCell(_content, inset, 0, width > inset ? width - inset : 0, height);
         if (_sidebar)
             layoutCell(_sidebar, x, 0, sw, height);
-        layoutCell(_shadow, x + sw, 0, shadow, height);
-        if (_shadow.strength != _out)
+        const strength = _out * (1 - _docked);
+        layoutCell(_shadow, strength > 0 ? x + sw : -shadow, 0, shadow, height);
+        if (_shadow.strength != strength)
         {
-            _shadow.strength = _out;
+            _shadow.strength = strength;
             _shadow.invalidate();
         }
     }
@@ -240,6 +228,8 @@ protected:
     {
         if (_sidebarShown && scene)
             scene.unwatchPresses(&pressed);
+        if (_slide) _slide.stop();
+        _positioned = false;
     }
 
 private:
@@ -247,7 +237,8 @@ private:
     EdgeShadow _shadow;
     ToggleButton _toggle;
     Transition _slide;
-    float _out = 0;             // how far out the sidebar's slid, 0 to 1, while collapsed
+    float _out, _docked; // visible fraction, and fraction of sidebar width reserved beside the page
+    bool _positioned;
     float _sidebarWidth = 0;    // as last measured while it showed
     bool _sidebarShown;         // out over the page, while collapsed
     bool _wantCollapsed;        // what arrange() found, for update() to say
@@ -295,8 +286,6 @@ private:
     {
         pseudoClassStateChanged(pseudo!"collapsed", _collapsed);
         _toggle.setVisible(_collapsed);
-        _slide.stop();
-        _out = 0;
         if (_sidebarShown && scene)
             scene.unwatchPresses(&pressed);
         _sidebarShown = false;
@@ -304,9 +293,32 @@ private:
         if (_sidebar)
         {
             pseudoClassChanged(_sidebar, pseudo!"overlay", _collapsed);
-            _sidebar.setVisible(!_collapsed);
+            _sidebar.setVisible(true);
         }
-        childLayoutChanged();
+        moveSidebar();
+    }
+
+    void moveSidebar()
+    {
+        if (_slide)
+            _slide.stop();
+        const fromOut = _out, fromDock = _docked;
+        const toOut = sidebarShown ? 1f : 0f, toDock = _collapsed ? 0f : 1f;
+        if (fromOut == toOut && fromDock == toDock)
+        {
+            if (_sidebar) _sidebar.setVisible(sidebarShown);
+            childLayoutChanged();
+            return;
+        }
+        _slide = new Transition(Theme.sidebar_slide_time, (double t) {
+            _out = cast(float)(fromOut + (toOut - fromOut) * t);
+            _docked = cast(float)(fromDock + (toDock - fromDock) * t);
+            childLayoutChanged();
+        }).interpolator(Interpolator.easeBoth);
+        _slide.onFinished({
+            if (_sidebar && !sidebarShown) _sidebar.setVisible(false);
+        });
+        _slide.play();
     }
 
     // A press anywhere in the window while the sidebar's out: outside it, it slides away, and the
