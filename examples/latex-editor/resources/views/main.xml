@@ -3,27 +3,34 @@
 <?import preview?>
 <!--
     The window's content, as Overleaf lays it out: the project's files down the left, the file
-    being edited in the middle, and the PDF it makes on the right, side by side in a SplitPane
-    whose dividers are dragged to share out the room. The files keep their width as the window's
-    resized; the editor and the PDF share what's left.
+    being edited in the middle, and the PDF it makes on the right. The files are a DynamicSidebar's
+    sidebar: put away and brought back with the Files button (F9), and in a window too narrow for
+    all three, tucked away to slide out over the editor. The editor and the PDF share the rest, in
+    a SplitPane whose divider is dragged to share it out.
 
     The files and the PDF are widgets of the app's own, each with a view of its own: files.xml
     and preview.xml. Workspace, in workspace.d, is this view's controller.
 -->
-<SplitPane id="split" dividerPositions="0.17 0.58">
-    <FilesPane id="files" minWidth="160" SplitPane.keepSize="true"/>
+<DynamicSidebar id="layout">
+    <sidebar>
+        <FilesPane id="files" prefWidth="240"/>
+    </sidebar>
+    <content>
+        <SplitPane id="split" dividerPositions="0.52">
+            <!-- The editor: a tab for each file open, and a line saying where the caret is -->
+            <Column id="editorPane" styleClass="page" minWidth="260">
+                <TabPane id="tabs" grow="1"/>
+                <Row styleClass="status-line" spacing="18" alignment="centreLeft">
+                    <Label id="problemsLabel"/>
+                    <!-- The one to give way, cut short, when there isn't room for them all -->
+                    <Label id="serverLabel" grow="1"/>
+                    <Label id="positionLabel"/>
+                    <Label id="mainLabel"/>
+                </Row>
+            </Column>
 
-    <!-- The editor: a tab for each file open, and a line saying where the caret is -->
-    <Column id="editorPane" styleClass="page" minWidth="260">
-        <TabPane id="tabs" grow="1"/>
-        <Row styleClass="status-line" spacing="18" alignment="centreLeft">
-            <Label id="problemsLabel"/>
-            <!-- The one to give way, cut short, when there isn't room for them all -->
-            <Label id="serverLabel" grow="1"/>
-            <Label id="positionLabel"/>
-            <Label id="mainLabel"/>
-        </Row>
-    </Column>
-
-    <PreviewPane id="preview" minWidth="260"/>
-</SplitPane>
+            <!-- No narrower than its toolbar's buttons -->
+            <PreviewPane id="preview" minWidth="420"/>
+        </SplitPane>
+    </content>
+</DynamicSidebar>

@@ -12,7 +12,9 @@ right, side by side in a `SplitPane` whose dividers are dragged to share out the
   The project open is closed first, after asking about unsaved files. The one open last is
   opened again at start-up. Where the desktop has no folder chooser to show (no
   xdg-desktop-portal and no zenity), it asks for the folder's path instead.
-- **Files:** the project's folder, in a tree, with buttons to make a file or a folder.
+- **Files:** the project's folder, in a tree, with buttons to make a file or a folder. The Files
+  button (F9) puts it away and brings it back; in a window too narrow for all three panes it's
+  tucked away by itself, and slides out over the editor (Mayfair's `DynamicSidebar`).
   - Drag a file or folder onto a folder to move it there, or with Ctrl held, to copy it. Files
     open in tabs follow it.
   - Files dragged in from a file manager are copied into the folder they're dropped on.

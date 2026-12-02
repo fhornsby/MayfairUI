@@ -14,7 +14,7 @@
         <ToggleButton id="autoButton" text="%auto_compile" onAction="autoChanged"/>
         <ToggleButton id="logsButton" text="%logs" onAction="toggleLogs"/>
         <Row grow="1"/>
-        <Label id="pageLabel"/>
+        <Label id="pageLabel" minWidth="0"/> <!-- "Page 1 of 3": cut short first, in a narrow pane -->
         <Button onAction="zoomOut" tooltip="%zoom_out" accessibleText="%zoom_out">
             <graphic><Icon iconName="zoom-out-symbolic"/></graphic>
         </Button>

@@ -38,7 +38,8 @@ import synctex;
 final class Workspace
 {
 public:
-    @xml SplitPane split;
+    @xml DynamicSidebar layout; // the files beside the rest: main.xml's root
+    @xml SplitPane split;       // the editor and the PDF
     @xml FilesPane files;
     @xml PreviewPane preview;
     @xml Column editorPane;
@@ -65,11 +66,13 @@ public:
             compile.setOnAction({ this.compile(); });
             showInPdf.setOnAction({ goToPdf(); });
             // The panes shown while their actions are on: by the buttons, the menu, F9 and F10
-            files.selectedProperty.addListener((bool was, bool now) { this.files.setVisible(now); });
+            files.selectedProperty.addListener((bool was, bool now) { now ? layout.showSidebar() : layout.hideSidebar(); });
+            // And the Files button follows the sidebar, as it's put away by itself in a narrow window
+            layout.sidebarOutProperty.addListener((bool was, bool now) { files.setSelected(now); });
             pdf.selectedProperty.addListener((bool was, bool now) { preview.setVisible(now); });
-            // Their shortcuts work anywhere in the window: the SplitPane's its whole content
+            // Their shortcuts work anywhere in the window: the layout's its whole content
             foreach (a; all)
-                split.addAction(a);
+                layout.addAction(a);
         }
         preview.useCompile(commands.compile);
 
@@ -85,14 +88,14 @@ public:
         foreach (l; [problemsLabel, positionLabel, mainLabel])
             l.setMinWidth(Widget.usePrefSize);
         // A folder dropped on the window opens as the project; a file opens with its project
-        split.setOnDragOver((ref DragEvent e) {
+        layout.setOnDragOver((ref DragEvent e) {
             if (e.dragboard.hasFiles)
             {
                 e.acceptTransferModes(TransferMode.copy);
                 e.consume();
             }
         });
-        split.setOnDragDropped((ref DragEvent e) {
+        layout.setOnDragDropped((ref DragEvent e) {
             if (e.dragboard.files.length)
             {
                 openProject(e.dragboard.files[0]);
@@ -132,7 +135,7 @@ public:
         if (project)
             chooser.initialDirectory(std.path.dirName(project.folder));
         chooser.onUnavailable((string why) { askForFolder(); });
-        chooser.showDirectoryDialog(split, (string f) { if (f) openProject(f); });
+        chooser.showDirectoryDialog(layout, (string f) { if (f) openProject(f); });
     }
 
     /// Asks for a project's folder by its path, typed in: where the desktop has no folder chooser.
@@ -152,7 +155,7 @@ public:
             .extra(field)
             .addButton(tr!"cancel", null, ButtonKind.cancel)
             .addButton(tr!"open", open, ButtonKind.default_)
-            .show(split);
+            .show(layout);
         Platform.runLater({ field.requestFocus(); });
     }
 
@@ -175,7 +178,7 @@ public:
             .addStartButton(tr!"dont_save", { closeAll(); then(); })
             .addButton(tr!"cancel", null, ButtonKind.cancel)
             .addButton(tr!"save_all_button", { if (saveAll()) { closeAll(); then(); } }, ButtonKind.default_)
-            .show(split);
+            .show(layout);
     }
 
     /// Shows `file`'s tab, opening it first if it isn't open, at line `line` (from 1) if it's given.
@@ -438,7 +441,7 @@ private:
             .addStartButton(tr!"dont_save", then)
             .addButton(tr!"cancel", null, ButtonKind.cancel)
             .addButton(tr!"save", { if (write(d)) then(); }, ButtonKind.default_)
-            .show(split);
+            .show(layout);
     }
 
     // A file or folder moved in the tree: what's open from it saves where it is now, and the
