@@ -7,14 +7,14 @@
 	"license": "MIT",
 	"name": "latex-editor",
 	"dependencies": {
-		"mayfair": {
-			"path": "../../mayfair"
+		"mayfairui:mayfair": {
+			"path": "../.."
 		},
-		"mayfair-code": {
-			"path": "../../mayfair-code"
+		"mayfairui:mayfair-code": {
+			"path": "../.."
 		},
-		"mayfair-pdf": {
-			"path": "../../mayfair-pdf"
+		"mayfairui:mayfair-pdf": {
+			"path": "../.."
 		}
 	},
 	"stringImportPaths": [

@@ -7,11 +7,11 @@
 	"license": "MIT",
 	"name": "pdf-viewer",
 	"dependencies": {
-		"mayfair": {
-			"path": "../../mayfair"
+		"mayfairui:mayfair": {
+			"path": "../.."
 		},
-		"mayfair-pdf": {
-			"path": "../../mayfair-pdf"
+		"mayfairui:mayfair-pdf": {
+			"path": "../.."
 		}
 	}
 }

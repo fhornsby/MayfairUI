@@ -220,13 +220,26 @@ cd MayfairUI
 cd examples/gallery && dub run
 ```
 
-To use Mayfair in an app, depend on it by path in the app's `dub.json`:
+To use Mayfair in an app, depend on it in the app's `dub.json`. The libraries are subpackages
+of the `mayfairui` package at the top of the checkout, so name them through it and point at that,
+not at their own folders:
 
 ```json
 "dependencies": {
-    "mayfair": { "path": "../MayfairUI/mayfair" }
+    "mayfairui:mayfair": { "path": "../MayfairUI" }
 }
 ```
+
+Or fetch it from git, with no checkout of your own:
+
+```json
+"dependencies": {
+    "mayfairui:mayfair": { "repository": "git+https://github.com/fhornsby/MayfairUI.git", "version": "<commit>" }
+}
+```
+
+The others (`mayfairui:mayfair-pdf`, `mayfairui:mayfair-media`, `mayfairui:mayfair-gstreamer`,
+`mayfairui:mayfair-code`) are named the same way.
 
 The first build compiles its C and C++ dependencies (`mayfair/vendor/build.sh`), which takes a
 few minutes; after that they're only rebuilt when they change.

@@ -7,8 +7,8 @@
 	"license": "MIT",
 	"name": "gpu-cube",
 	"dependencies": {
-		"mayfair": {
-			"path": "../../mayfair"
+		"mayfairui:mayfair": {
+			"path": "../.."
 		}
 	}
 }

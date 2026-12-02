@@ -7,11 +7,11 @@
 	"license": "MIT",
 	"name": "code-editor",
 	"dependencies": {
-		"mayfair": {
-			"path": "../../mayfair"
+		"mayfairui:mayfair": {
+			"path": "../.."
 		},
-		"mayfair-code": {
-			"path": "../../mayfair-code"
+		"mayfairui:mayfair-code": {
+			"path": "../.."
 		}
 	}
 }

@@ -7,14 +7,14 @@
 	"license": "MIT",
 	"name": "gallery",
 	"dependencies": {
-		"mayfair": {
-			"path": "../../mayfair"
+		"mayfairui:mayfair": {
+			"path": "../.."
 		},
-		"mayfair-media": {
-			"path": "../../mayfair-media"
+		"mayfairui:mayfair-media": {
+			"path": "../.."
 		},
-		"mayfair-gstreamer": {
-			"path": "../../mayfair-gstreamer"
+		"mayfairui:mayfair-gstreamer": {
+			"path": "../.."
 		}
 	},
 	"stringImportPaths": [

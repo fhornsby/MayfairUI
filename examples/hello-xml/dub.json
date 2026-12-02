@@ -7,8 +7,8 @@
 	"license": "MIT",
 	"name": "hello-xml",
 	"dependencies": {
-		"mayfair": {
-			"path": "../../mayfair"
+		"mayfairui:mayfair": {
+			"path": "../.."
 		}
 	},
 	"stringImportPaths": [

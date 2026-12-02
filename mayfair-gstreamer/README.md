@@ -15,8 +15,8 @@ MediaPlayer.setBackend(new GStreamerBackend);
 
 ```json
 "dependencies": {
-    "mayfair-media": { "path": "../MayfairUI/mayfair-media" },
-    "mayfair-gstreamer": { "path": "../MayfairUI/mayfair-gstreamer" }
+    "mayfairui:mayfair-media": { "path": "../MayfairUI" },
+    "mayfairui:mayfair-gstreamer": { "path": "../MayfairUI" }
 }
 ```
 

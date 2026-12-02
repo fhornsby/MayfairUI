@@ -4,8 +4,8 @@
 	"license": "MIT",
 	"targetType": "executable",
 	"dependencies": {
-		"mayfair-pdf": {
-			"path": ".."
+		"mayfairui:mayfair-pdf": {
+			"path": "../.."
 		}
 	},
 	"sourceFiles": [

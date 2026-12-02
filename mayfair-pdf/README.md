@@ -8,7 +8,7 @@ app, so there's one dependency and nothing to set up:
 
 ```json
 "dependencies": {
-    "mayfair-pdf": { "path": "../MayfairUI/mayfair-pdf" }
+    "mayfairui:mayfair-pdf": { "path": "../MayfairUI" }
 }
 ```
 

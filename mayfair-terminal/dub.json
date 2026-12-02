@@ -8,8 +8,8 @@
 	"name": "mayfair-terminal",
 	"targetType": "library",
 	"dependencies": {
-		"mayfair": {
-			"path": "../mayfair"
+		"mayfairui:mayfair": {
+			"path": ".."
 		}
 	},
 	"preGenerateCommands": [

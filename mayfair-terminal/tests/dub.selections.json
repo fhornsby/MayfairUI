@@ -1,8 +1,8 @@
 {
 	"fileVersion": 1,
 	"versions": {
-		"mayfair": {"path":"../../mayfair"},
 		"mayfair-terminal": {"path":".."},
+		"mayfairui": {"path":"../.."},
 		"sdl-d": "3.2.27"
 	}
 }

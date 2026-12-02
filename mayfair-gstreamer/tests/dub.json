@@ -4,8 +4,8 @@
 	"license": "MIT",
 	"targetType": "executable",
 	"dependencies": {
-		"mayfair-gstreamer": {
-			"path": ".."
+		"mayfairui:mayfair-gstreamer": {
+			"path": "../.."
 		}
 	},
 	"sourceFiles": [

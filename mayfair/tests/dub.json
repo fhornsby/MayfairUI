@@ -4,14 +4,14 @@
 	"license": "MIT",
 	"targetType": "executable",
 	"dependencies": {
-		"mayfair": {
-			"path": ".."
+		"mayfairui:mayfair": {
+			"path": "../.."
 		},
-		"mayfair-media": {
-			"path": "../../mayfair-media"
+		"mayfairui:mayfair-media": {
+			"path": "../.."
 		},
-		"mayfair-gstreamer": {
-			"path": "../../mayfair-gstreamer"
+		"mayfairui:mayfair-gstreamer": {
+			"path": "../.."
 		}
 	},
 	"stringImportPaths": [
