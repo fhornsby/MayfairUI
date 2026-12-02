@@ -62,6 +62,21 @@ public:
 
     alias add = Widget.add;
 
+    /// The least it can be along its orientation: each pane shown at its minimum, and the
+    /// dividers between them. For what it's in to make room for it: see DynamicSidebar.
+    final float leastLength() nothrow @nogc
+    {
+        float least = 0;
+        int shown;
+        foreach (ref p; _panes)
+            if (showing(p.child))
+            {
+                least += minimum(p.child);
+                shown++;
+            }
+        return least + (shown > 1 ? (shown - 1) * _dividerWidth : 0);
+    }
+
     /// Adds `child` at the end; with `keepSize`, it keeps its size as the split pane's changes.
     final SplitPane add(Widget child, bool keepSize)
     {

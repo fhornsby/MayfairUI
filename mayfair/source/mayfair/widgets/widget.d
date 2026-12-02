@@ -1808,7 +1808,13 @@ private:
         invalidate();
         invalidateAccessibleTree(); // gone from what a screen reader sees, or back, with all it holds
         if (parent)
+        {
             parent.invalidateAccessible();
+            // Placed again: Yoga sees a Column's child come and go, but a CustomLayout -- a
+            // SplitPane, say -- places its own, and has to be told, or a pane shown again stays
+            // where it was put away
+            parent.childLayoutChanged();
+        }
         if (!_visible && scene)
             scene.forgetFocusWithin(this);
     }

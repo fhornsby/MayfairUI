@@ -274,8 +274,10 @@ void dynamicSidebar()
                     format!"the bar's start after the sidebar: %s"(back.boundsInScene.minX));
         });
 
-        // Too narrow for both
+        // Too narrow for both: the sidebar glides away, so it's looked at once it's gone
         resizeTo(d, 480, 400);
+        Thread.sleep(400.msecs);
+        d.settle();
         d.ui({
             d.check(split.collapsed, "collapsed, too narrow for both");
             d.check(!side.visible, "the sidebar tucked away");
@@ -342,5 +344,34 @@ void dynamicSidebar()
             d.check(page.boundsInScene.minX >= side.boundsInScene.maxX - 0.5f, "the page beside it");
         });
         d.check(heard == [true, false], format!"and that heard: %s"(heard));
+
+        // Put away by choice, with room for both: the page the whole width, and back again
+        bool[] out_;
+        d.ui({
+            split.sidebarOutProperty.addListener((bool was, bool now) { out_ ~= now; });
+            split.hideSidebar();
+        });
+        waitAway();
+        d.ui({
+            d.check(split.sidebarHidden && !split.collapsed, "hidden, with room");
+            d.check(!side.visible && !split.sidebarShown, "the sidebar away");
+            d.check(page.boundsInScene.minX <= split.boundsInScene.minX + 0.5f, "the page the whole width");
+            split.showSidebar();
+        });
+        waitAway();
+        d.ui({
+            d.check(!split.sidebarHidden && side.visible, "shown again");
+            d.check(page.boundsInScene.minX >= side.boundsInScene.maxX - 0.5f, "the page beside it again");
+            d.check(out_ == [false, true], format!"sidebarOut heard: %s"(out_));
+        });
+
+        // Hidden, it stays hidden through a narrow window and back
+        d.ui({ split.setSidebarHidden(true); });
+        waitAway();
+        resizeTo(d, 480, 400);
+        waitAway();
+        resizeTo(d, 1000, 400);
+        waitAway();
+        d.ui({ d.check(!split.collapsed && !side.visible && split.sidebarHidden, "still hidden with room again"); });
     });
 }

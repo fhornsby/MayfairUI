@@ -11,6 +11,8 @@ import mayfair.widgets.input;
 import mayfair.widgets.layouts;
 import mayfair.widgets.menu : MenuButton;
 import mayfair.widgets.scene;
+import mayfair.widgets.slider : Orientation;
+import mayfair.widgets.splitpane : SplitPane;
 import mayfair.widgets.styling;
 import mayfair.widgets.titlebar;
 import mayfair.widgets.toggle;
@@ -31,14 +33,22 @@ import mayfair.widgets.widget;
     hidesOnChoice is turned off -- once something in it is chosen: a place clicked, which takes you
     somewhere the sidebar would only be in the way of.
 
-    Left alone, collapseBelow is the sidebar's width and the most of Theme.sidebar_content_min_width
-    and what the title bar needs beside the sidebar, if it's the title bar's sidebar: below that,
-    the page would be squeezed, or the bar's ends would meet.
+    Left alone, collapseBelow is the sidebar's width and the most of Theme.sidebar_content_min_width,
+    the page's own least width -- its minWidth, or for a SplitPane, its panes' -- and what the title
+    bar needs beside the sidebar, if it's the title bar's sidebar: below that, the page would be
+    squeezed, or the bar's ends would meet.
 
     The toggle button shows only while it's collapsed, as GNOME's apps do, and is pressed in while
     the sidebar's out. collapsed can be watched, for what else should change with it:
 
         split.collapsedProperty.addListener((bool was, bool now) { ... });
+
+    It can be put away by choice too, with room for both, as an editor's file tree is -- the page
+    taking the whole width -- with sidebarHidden, or hideSidebar() then; showSidebar() brings it
+    back. An app's own button for that, which shows at any width, follows sidebarOut:
+
+        files.selectedProperty.addListener((bool was, bool now) { now ? split.showSidebar() : split.hideSidebar(); });
+        split.sidebarOutProperty.addListener((bool was, bool now) { files.setSelected(now); });
 
     It's "dynamic-sidebar", in :collapsed while it is; the sidebar is in :overlay while it's over
     the page, for a theme to give it a background of its own there, and the button is a
@@ -81,16 +91,26 @@ public:
     /// Whether it's too narrow for the two side by side, and the sidebar's tucked away.
     mixin(declareReadOnlyProperty!(bool, "collapsed", "false", q{ collapsedChanged(); }));
 
-    /// Whether the sidebar's out over the page, while it's collapsed. Always true while it isn't.
-    final bool sidebarShown() const nothrow @nogc { return !_collapsed || _sidebarShown; }
+    /// Whether it's put away by choice, with room for both: the page has the whole width. While
+    /// it's collapsed, it's away anyway, until it's brought out over the page.
+    mixin(declareProperty!(bool, "sidebarHidden", "false", q{ hiddenChanged(); }));
+
+    /// Whether the sidebar's in sight: beside the page, or out over it while it's collapsed.
+    mixin(declareReadOnlyProperty!(bool, "sidebarOut", "true"));
+
+    /// Whether the sidebar's in sight: see sidebarOut.
+    final bool sidebarShown() const nothrow @nogc { return _collapsed ? _sidebarShown : !_sidebarHidden; }
 
     /// The button that brings the sidebar out, and puts it away: for the title bar's start.
     final ToggleButton toggleButton() nothrow @nogc { return _toggle; }
 
-    /// Slides the sidebar out over the page, while it's collapsed.
+    /// Slides the sidebar out over the page, while it's collapsed; or back beside it, if it was
+    /// put away while it wasn't (see sidebarHidden).
     final void showSidebar()
     {
-        if (!_collapsed || _sidebarShown || !_sidebar)
+        if (!_collapsed)
+            return setSidebarHidden(false);
+        if (_sidebarShown || !_sidebar)
             return;
         _sidebarShown = true;
         _sidebar.setVisible(true);
@@ -100,9 +120,12 @@ public:
         moveSidebar();
     }
 
-    /// Slides it away again.
+    /// Slides it away again: from over the page, or, with room for both, from beside it, giving
+    /// the page the whole width (see sidebarHidden).
     final void hideSidebar()
     {
+        if (!_collapsed)
+            return setSidebarHidden(true);
         if (!_sidebarShown)
             return;
         _sidebarShown = false;
@@ -115,7 +138,7 @@ public:
     /// Out if it's away, and away if it's out.
     final void toggleSidebar()
     {
-        _sidebarShown ? hideSidebar() : showSidebar();
+        sidebarShown ? hideSidebar() : showSidebar();
     }
 
     /*
@@ -127,6 +150,15 @@ public:
         if (_collapseBelow == _collapseBelow)
             return _collapseBelow;
         float beside = Theme.sidebar_content_min_width;
+        if (_content)
+        {
+            const own = _content.minWidth;
+            if (own == own && own > beside)
+                beside = own;
+            if (auto split = cast(SplitPane) _content)
+                if (split.orientation == Orientation.horizontal && split.leastLength > beside)
+                    beside = split.leastLength;
+        }
         if (auto bar = scene ? scene.titleBar : null)
             if (bar.sidebar is _sidebar && bar.leastWidthBeside > beside)
                 beside = bar.leastWidthBeside;
@@ -180,7 +212,7 @@ protected:
         const shadow = Theme.sidebar_shadow_width;
         if (!_positioned)
         {
-            _docked = _out = collapse ? 0 : 1;
+            _docked = _out = collapse || _sidebarHidden ? 0 : 1;
             _positioned = true;
         }
         const inset = sw * _docked;
@@ -263,7 +295,7 @@ private:
                 adopt(w);
             }
         if (isSidebar && now)
-            now.setVisible(!_collapsed || _sidebarShown);
+            now.setVisible(sidebarShown);
         childLayoutChanged();
     }
 
@@ -298,12 +330,23 @@ private:
         moveSidebar();
     }
 
+    void hiddenChanged()
+    {
+        if (!_collapsed)
+        {
+            if (_sidebar && !_sidebarHidden)
+                _sidebar.setVisible(true);
+            moveSidebar();
+        }
+    }
+
     void moveSidebar()
     {
+        _setSidebarOut(sidebarShown);
         if (_slide)
             _slide.stop();
         const fromOut = _out, fromDock = _docked;
-        const toOut = sidebarShown ? 1f : 0f, toDock = _collapsed ? 0f : 1f;
+        const toOut = sidebarShown ? 1f : 0f, toDock = _collapsed || _sidebarHidden ? 0f : 1f;
         if (fromOut == toOut && fromDock == toDock)
         {
             if (_sidebar) _sidebar.setVisible(sidebarShown);
