@@ -32,6 +32,14 @@ struct Problem
     }
 }
 
+/// "1 error, 3 warnings": how many problems there are, for the status line and the logs.
+string countProblems(int errors, int warnings)
+{
+    import mayfair : tr;
+    return tr!"problems"(errors == 1 ? tr!"one_error" : tr!"errors"(errors),
+                         warnings == 1 ? tr!"one_warning" : tr!"warnings"(warnings));
+}
+
 /// How a compile went.
 struct CompileResult
 {

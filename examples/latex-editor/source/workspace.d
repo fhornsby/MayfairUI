@@ -475,7 +475,7 @@ private:
         int errors, warnings;
         foreach (ref p; problems)
             (p.error ? errors : warnings)++;
-        problemsLabel.setText(project ? tr!"problems"(errors, warnings) : "");
+        problemsLabel.setText(project ? countProblems(errors, warnings) : "");
         if (server)
             serverLabel.setText(server.status == LanguageServer.Status.ready
                                 ? (server.serverName.length ? server.serverName : "texlab") : "");

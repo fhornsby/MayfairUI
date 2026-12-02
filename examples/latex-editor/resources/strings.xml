@@ -16,7 +16,11 @@
     <string id="not_compiled">Recompile to see the PDF</string>
     <string id="auto_compile">Auto</string>
     <string id="logs">Logs</string>
-    <string id="problems">{0} errors, {1} warnings</string>
+    <string id="problems">{0}, {1}</string>
+    <string id="one_error">1 error</string>
+    <string id="errors">{0} errors</string>
+    <string id="one_warning">1 warning</string>
+    <string id="warnings">{0} warnings</string>
     <string id="no_problems">No errors or warnings</string>
     <string id="page_of">Page {0} of {1}</string>
     <string id="zoom_in">Zoom in</string>

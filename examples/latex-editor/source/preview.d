@@ -41,6 +41,7 @@ public:
             return true;
         });
         pdf.currentPageProperty.addListener((int was, int now) { showPage(); });
+        problemList.cellFactory({ return cast(ListCell!Problem) new ProblemCell; });
         problemList.onSelectionChanged({
             const i = problemList.selectedIndex;
             if (i >= 0 && onProblemChosen)
@@ -78,7 +79,7 @@ public:
             statusLabel.setText(tr!"compile_failed"(r.failure));
             return;
         }
-        statusLabel.setText(errors ? tr!"problems"(errors, warnings) : tr!"compiled"(seconds(r.took)));
+        statusLabel.setText(errors ? countProblems(errors, warnings) : tr!"compiled"(seconds(r.took)));
         if (errors && !logsShown)
             toggleLogs();
         if (r.pdf.length)
@@ -180,6 +181,41 @@ private:
         logsButton.setSelected(logsShown);
         logPane.setVisible(logsShown);
     }
+}
+
+/*
+    A problem in the logs: an icon saying whether it's an error or a warning, in red or amber,
+    where it is in grey -- the file and line -- and what TeX said.
+*/
+private final class ProblemCell : ListCell!Problem
+{
+    this()
+    {
+        styleClass.add("problem");
+        icon = new Icon("dialog-warning-symbolic");
+        where = new Label("");
+        where.styleClass.add("problem-where");
+        where.setMinWidth(Widget.usePrefSize); // whole: the message is what's cut short
+        add(icon);
+        add(where);
+    }
+
+    override void updateItem(Problem p)
+    {
+        import std.path : baseName;
+        icon.setIconName(p.error ? "dialog-error-symbolic" : "dialog-warning-symbolic");
+        icon.styleClass.remove(p.error ? "warning" : "error");
+        icon.styleClass.add(p.error ? "error" : "warning");
+        const at = p.file.length ? baseName(p.file) ~ (p.line ? ":" ~ to!string(p.line) : "") : "";
+        where.setText(at);
+        where.setVisible(at.length > 0);
+        label.setText(p.message);
+        setTooltip(p.toString);
+    }
+
+private:
+    Icon icon;
+    Label where;
 }
 
 private import std.conv : to;

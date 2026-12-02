@@ -16,11 +16,22 @@
     colour: var(--secondary-text);
 }
 
+/* The editor's tabs and the PDF's toolbar the same height, so the lines under them meet */
 .toolbar {
-    padding: 4 8 4 8;
-    min-height: 36;
+    padding: 0 8 0 8;
+    min-height: 40;
+    max-height: 40;
     background-colour: var(--divider), var(--page);
     background-insets: 0, 0 0 1 0;
+}
+
+.editor-pane .tab-pane > .tab-header-area {
+    min-height: 40;
+    max-height: 40;
+}
+
+.editor-pane .tab {
+    padding: 11 14 12 14;
 }
 
 .toolbar .button, .toolbar .toggle-button, .title-bar .button, .title-bar .toggle-button, .title-bar .menu-button,
@@ -58,12 +69,33 @@
 }
 
 .log-pane {
-    background-colour: var(--divider), var(--page);
-    background-insets: 0, 1 0 0 0;
+    background-colour: var(--page);
 }
 
 .log-pane .heading {
     padding: 4 8 4 10;
+    background-colour: var(--divider), var(--page);
+    background-insets: 0, 0 0 1 0;
+}
+
+/* The problems: the whole of the pane, not a box in it */
+.log-pane .list-view, .log-pane .list-view:focus-visible {
+    padding: 0;
+    background-colour: var(--page);
+    background-insets: 0;
+    background-radius: 0;
+}
+
+.problem .icon.error {
+    icon-colour: #ff3b30;
+}
+
+.problem .icon.warning {
+    icon-colour: #ff9f0a;
+}
+
+.problem-where {
+    colour: var(--secondary-text);
 }
 
 .log-pane .heading .label {
