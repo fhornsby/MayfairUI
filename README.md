@@ -133,8 +133,10 @@ and adds the toolkit around them.
   - Built in: tabs dragged into another order (`tabDragPolicy`), and text dragged within and
     between `TextView`s.
 - **Clipboard:** text, HTML, files, pictures and an app's own formats, several at once
-  (`ClipboardContent`), shared with other apps. Copied files paste in GNOME's file managers, and
-  `Image.fromPixels` makes a PNG of pixels to copy.
+  (`ClipboardContent`), shared with other apps. Copied files paste in GNOME's and KDE's file
+  managers. Cut files paste there too, to be moved (`putFiles(paths, true)`), and
+  `Clipboard.filesCut` says whether pasted files were cut. `Image.fromPixels` makes a PNG of
+  pixels to copy.
 - **Accessibility:** screen readers are told about every widget, through AccessKit.
 - **Notifications:** desktop notifications, with buttons, through the freedesktop.org
   notification service (or the desktop portal, in a Flatpak) on Linux and the BSDs.

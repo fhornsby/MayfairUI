@@ -49,13 +49,20 @@ final class ClipboardContent
     /// HTML, for what takes rich text: a word processor, a mail.
     ClipboardContent putHtml(string html) { return put(DataFormat.html, html); }
 
-    /// Files, by their paths: for a file manager to paste, or a drop to open.
-    ClipboardContent putFiles(const(string)[] paths)
+    /*
+        Files, by their paths: for a file manager to paste, or a drop to open. Cut, with `cut`:
+        to be moved where they're pasted, rather than copied, as GNOME Files, Nautilus, Dolphin and
+        the rest say it to one another (see filesCut).
+    */
+    ClipboardContent putFiles(const(string)[] paths, bool cut = false)
     {
         string list;
         foreach (p; paths)
             list ~= fileUri(p) ~ "\r\n";
-        return put(DataFormat.files, list);
+        put(DataFormat.files, list);
+        if (cut || has(kdeCut))
+            put(kdeCut, cut ? "1" : "0");
+        return this;
     }
 
     /// A picture, as its file: a PNG for one made from pixels (see Image.fromPixels).
@@ -103,6 +110,9 @@ final class ClipboardContent
     bool hasText() const { return textFrom(&lookUp) !is null; }       /// ditto
     bool hasFiles() const { return filesFrom(&lookUp).length > 0; }  /// ditto
     bool hasImage() const { return imageFormat(&lookUp).mediaType !is null; } /// ditto
+
+    /// Whether its files were cut, to be moved where they're pasted: see putFiles.
+    bool filesCut() const { return filesCutFrom(&lookUp); }
 
 private:
     const(ubyte)[][string] _data;
@@ -223,6 +233,13 @@ struct Clipboard
     /// Whether there's HTML, files or a picture on it.
     static bool hasHtml() { return has(DataFormat.html); }
     static bool hasFiles() { return has(DataFormat.files) || has(gnomeFiles); } /// ditto
+
+    /*
+        Whether the files on it were cut -- in a file manager, this or another -- to be moved
+        where they're pasted, rather than copied. A file manager pasting them moves them, then
+        empties the clipboard, as they've gone from where it says they are.
+    */
+    static bool filesCut() { return filesCutFrom((string m) => systemGet(m)); }
     static bool hasImage() /// ditto
     {
         foreach (f; imageFormats)
@@ -317,6 +334,17 @@ string[] filesFrom(scope const(ubyte)[] delegate(string) get)
     return paths;
 }
 
+/// ditto: whether they were cut, by GNOME's word for it, or KDE's
+bool filesCutFrom(scope const(ubyte)[] delegate(string) get)
+{
+    import std.string : startsWith, strip;
+    if (auto kde = get(kdeCut.mediaType))
+        return (cast(const(char)[]) kde).strip == "1";
+    if (auto gnome = get(gnomeFiles.mediaType))
+        return (cast(const(char)[]) gnome).startsWith("cut\n") || (cast(const(char)[]) gnome).strip == "cut";
+    return false;
+}
+
 /// ditto
 Image imageFrom(scope const(ubyte)[] delegate(string) get)
 {
@@ -378,6 +406,7 @@ string pathOf(string uri)
 private:
 
 enum gnomeFiles = DataFormat("x-special/gnome-copied-files");
+enum kdeCut = DataFormat("application/x-kde-cutselection"); // "1" for files cut, KDE's and Qt's way
 
 // Plain text as other apps ask for it: X11's names as well as the media types
 immutable string[] textTypes = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "TEXT", "STRING"];
@@ -409,7 +438,7 @@ public final class Offer
             if (f == DataFormat.files)
             {
                 // For GNOME's file managers, which paste files from their own format
-                string gnome = "copy";
+                string gnome = c.filesCut ? "cut" : "copy";
                 foreach (p; c.files)
                     gnome ~= "\n" ~ fileUri(p);
                 add(gnomeFiles.mediaType, cast(const(ubyte)[]) gnome);
@@ -476,4 +505,15 @@ unittest
     auto offer = new Offer(c);
     assert(offer.data("UTF8_STRING") == cast(const(ubyte)[]) "hello");
     assert(offer.data("x-special/gnome-copied-files") == cast(const(ubyte)[]) "copy\nfile:///tmp/x%20y\nfile:///etc/hosts");
+    assert(!c.filesCut && !offer.data("application/x-kde-cutselection"));
+
+    // Cut: said in GNOME's way and KDE's, and read back from either
+    auto cut = new ClipboardContent().putFiles(["/tmp/a"], true);
+    assert(cut.filesCut && cut.files == ["/tmp/a"]);
+    auto cutOffer = new Offer(cut);
+    assert(cutOffer.data("x-special/gnome-copied-files") == cast(const(ubyte)[]) "cut\nfile:///tmp/a");
+    assert(cutOffer.data("application/x-kde-cutselection") == cast(const(ubyte)[]) "1");
+    assert(!cut.putFiles(["/tmp/a"]).filesCut, "put again, copied");
+    assert(new ClipboardContent().put(gnomeFiles, "cut\nfile:///tmp/b").filesCut, "Nautilus's");
+    assert(new ClipboardContent().put(gnomeFiles, "cut\nfile:///tmp/b").files == ["/tmp/b"]);
 }
