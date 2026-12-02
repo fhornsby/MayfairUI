@@ -11,6 +11,7 @@ import mayfair.css;
 import mayfair.widgets.scene;
 import mayfair.widgets.popup : Popup;
 import mayfair.widgets.input;
+import mayfair.clipboard : ClipboardContent;
 import mayfair.widgets.region;
 import mayfair.widgets.styling;
 import mayfair.text.raster : Behind;
@@ -440,6 +441,41 @@ public:
     {
         return scene ? scene.beginDragAndDrop(this, modes) : null;
     }
+
+    /*
+        Lets this widget be picked up and dragged -- about the app, and out of it, onto the desktop
+        or into another app -- without an onDragDetected of its own. Nothing is until it's asked,
+        as what can be taken out of an app is the app's to say: a photo viewer's pictures, say,
+        but not a banking app's.
+
+            photo.setDraggable(true);   // an ImageView: its picture, and the file it's from
+            card.setDraggable(() => new ClipboardContent().putFiles([path]), TransferMode.copy, TransferMode.move);
+
+        Given true, it drags what it has of its own to give (see dragContent): an ImageView its
+        picture. Given a delegate, what that gives, asked as the drag starts. A drop may do any of
+        `modes` with it -- copy, if none are said, so what's dragged out stays where it was. A
+        picture of it follows the pointer where it can draw one (see makeDragView), and
+        onDragDone says what the drop did. False, or null, and it can't be dragged again.
+
+        One under it in the tree that's draggable, or does its own dragging, comes first.
+    */
+    final void setDraggable(bool on, TransferMode[] modes...)
+    {
+        _draggable = on;
+        _dragWith = null;
+        _dragModes = modes.dup;
+    }
+
+    /// ditto
+    final void setDraggable(ClipboardContent delegate() content, TransferMode[] modes...)
+    {
+        _draggable = content !is null;
+        _dragWith = content;
+        _dragModes = modes.dup;
+    }
+
+    /// Whether it can be dragged: see setDraggable.
+    final bool draggable() const nothrow @nogc { return _draggable; }
 
     /*
         Appearance: JavaFX's Region background and border, and Node opacity and scale. Mostly set
@@ -1040,6 +1076,18 @@ protected:
     /// The same for a drag and drop: a text field taking dropped text, say.
     void handleDrag(ref DragEvent event) {}
 
+    /// What setDraggable(true) drags: nothing, unless the kind of widget has something to give.
+    /// An ImageView gives its picture, and the file it was read from.
+    ClipboardContent dragContent() { return null; }
+
+    /*
+        What follows the pointer as it's dragged, made as setDraggable's drag starts: pressed at
+        `pressX`, `pressY` in this widget, with the pointer `x`, `y` into what's made, so it's
+        held where it was picked up. Nothing, unless the kind of widget can make a picture of
+        itself: an ImageView and an Icon can.
+    */
+    Widget makeDragView(float pressX, float pressY, out float x, out float y) { return null; }
+
     /// The same for the keyboard, while this widget or something below it has focus.
     void handleKey(ref KeyEvent event) {}
 
@@ -1414,6 +1462,26 @@ package:
             handler(event);
         if (!event.consumed)
             handleMouse(event);
+        if (!event.consumed && event.type == MouseEventType.dragDetected && _draggable)
+            startOwnDrag(event);
+    }
+
+    // setDraggable's drag, as a dragDetected comes up to it
+    private void startOwnDrag(ref MouseEvent event)
+    {
+        auto content = _dragWith ? _dragWith() : dragContent();
+        if (!content)
+            return;
+        auto board = startDragAndDrop(_dragModes.length ? _dragModes : [TransferMode.copy]);
+        if (!board)
+            return;
+        board.setContent(content);
+        // Held where it was picked up, rather than where the pointer's got to since
+        const at = scene.pressedAt;
+        float x = 0, y = 0;
+        if (auto view = makeDragView(at[0] - painted.x, at[1] - painted.y, x, y))
+            board.setDragView(view, x, y);
+        event.consume();
     }
 
 private:
@@ -1601,6 +1669,9 @@ private:
     bool repaint;      // set by invalidate(), for changes the rectangle doesn't show
     MouseHandler[MouseEventType.max + 1] mouseHandlers;
     DragHandler[DragEventType.max + 1] dragHandlers;
+    bool _draggable;                      // see setDraggable
+    ClipboardContent delegate() _dragWith;
+    TransferMode[] _dragModes;
     KeyHandler[KeyEventType.max + 1] keyHandlers;
     Action[] _actions;  // see addAction
     InputMethodHandler inputMethodHandler;

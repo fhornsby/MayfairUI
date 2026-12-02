@@ -5,6 +5,7 @@ import core.stdc.stdlib : free, realloc;
 import core.stdc.string : memset;
 import std.algorithm : endsWith;
 import std.math : ceil;
+import mayfair.clipboard : ClipboardContent;
 import mayfair.images;
 import mayfair.properties;
 import mayfair.renderers.thorvg;
@@ -97,6 +98,23 @@ protected:
     override void loaded() nothrow
     {
         recolour();
+    }
+
+    // Dragged: nothing of its own to give, as the theme's file isn't what anyone means by it --
+    // but a picture of it, for an app's setDraggable(content) to show
+    override ClipboardContent dragContent() { return null; }
+
+    override Widget makeDragView(float pressX, float pressY, out float x, out float y)
+    {
+        float w, h, s;
+        if (!_iconName.length || !dragSize(w, h, s))
+            return null;
+        auto view = new Icon(_iconName);
+        view.setIconSize(_iconSize * s);
+        view.setSymbolic(_symbolic);
+        view.setIconColour(_iconColour);
+        holdAt(pressX, pressY, w, h, s, x, y);
+        return view;
     }
 
     override void unmounted()

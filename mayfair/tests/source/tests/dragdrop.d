@@ -245,6 +245,102 @@ void inApp()
     });
 }
 
+/// setDraggable: nothing's dragged until it's asked, then what the widget has to give, or what
+/// the app says, with a picture of it -- and off again.
+void draggable()
+{
+    import std.file : tempDir, write;
+    import std.path : buildPath;
+    ImageView photo;
+    Label note, zone;
+    Column root;
+    string[] files;
+    string text;
+    bool hadImage;
+    TransferMode[] done;
+    const path = buildPath(tempDir, "mayfair-draggable.svg");
+    write(path, `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200" fill="red"/></svg>`);
+    run("drag and drop: setDraggable", {
+        root = new Column().padding(16).spacing(16).fillWidth(false);
+        photo = new ImageView(new Image(path));
+        note = new Label("a note").prefSize(120, 40);
+        zone = new Label("Drop here").prefSize(200, 80);
+        zone.onDragOver((ref DragEvent e) {
+                e.acceptTransferModes(TransferMode.move, TransferMode.copy);
+                e.consume();
+            })
+            .onDragDropped((ref DragEvent e) {
+                files = e.dragboard.files;
+                text = e.dragboard.text;
+                hadImage = e.dragboard.hasImage;
+                e.setDropCompleted(true);
+                e.consume();
+            });
+        photo.onDragDone((ref DragEvent e) { done ~= e.transferMode; });
+        root.add(photo).add(note).add(zone);
+        return cast(Widget) root;
+    }, (Driver d) {
+        Bounds p, n, z;
+        d.ui({ p = photo.boundsInScene; n = note.boundsInScene; z = zone.boundsInScene; });
+        void drag(Bounds from)
+        {
+            d.press(from.minX + 30, from.minY + 20);
+            d.move(from.minX + 45, from.minY + 25);
+            d.move(z.centreX, z.centreY);
+        }
+
+        // Not asked: not dragged
+        drag(p);
+        d.ui({ d.check(!photo.scene.draggingInApp && !photo.draggable, "nothing's draggable until it's asked"); });
+        d.release(z.centreX, z.centreY);
+
+        // An ImageView: its file and its picture, copied, with a smaller picture by the pointer
+        d.ui({ photo.setDraggable(true); });
+        drag(p);
+        d.ui({
+            d.check(photo.scene.draggingInApp, "asked: dragged");
+            const popups = photo.scene.showingPopups;
+            d.check(popups.length == 1, "its picture follows the pointer");
+            if (popups.length)
+            {
+                const v = popups[0].boundsInScene;
+                d.check(v.width <= 129 && v.height <= 129, format!"no bigger than a big icon: %s"(v));
+                // Pressed 30, 20 into a 300 by 200 picture, shrunk to 128 wide: held 12.8, 8.5 in
+                d.check(abs(v.minX - (z.centreX - 12.8f)) < 2 && abs(v.minY - (z.centreY - 8.53f)) < 2,
+                        format!"held where it was picked up: %s, the pointer at %s, %s"(v, z.centreX, z.centreY));
+            }
+        });
+        d.release(z.centreX, z.centreY);
+        d.ui({
+            d.expect(files, [path], "the file it's from");
+            d.check(hadImage, "and the picture");
+            d.expect(done, [TransferMode.copy], "copied, as none were said");
+        });
+
+        // A Label has nothing of its own to give; given a delegate, it drags what that gives
+        d.ui({ note.setDraggable(true); });
+        drag(n);
+        d.ui({ d.check(!note.scene.draggingInApp, "nothing to give: not dragged"); });
+        d.release(z.centreX, z.centreY);
+        d.ui({ note.setDraggable(() => new ClipboardContent().putText("hello"), TransferMode.move); });
+        drag(n);
+        d.release(z.centreX, z.centreY);
+        d.ui({ d.expect(text, "hello", "what the delegate gave"); });
+
+        // And off again
+        text = null;
+        d.ui({ note.setDraggable(null); photo.setDraggable(false); });
+        drag(n);
+        d.release(z.centreX, z.centreY);
+        drag(p);
+        d.release(z.centreX, z.centreY);
+        d.ui({
+            d.check(text is null && done.length == 1, "off: not dragged");
+            d.check(!note.draggable && !photo.draggable, "and says so");
+        });
+    });
+}
+
 private float abs(float v) { return v < 0 ? -v : v; }
 
 /*

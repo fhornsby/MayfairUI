@@ -115,6 +115,10 @@ and adds the toolkit around them.
 - **Drag and drop**, handled as in JavaFX:
   - Within an app: a widget starts a drag in `onDragDetected`, with what's dragged and a picture
     of it that follows the pointer.
+  - Or, without a handler, `setDraggable`: off for every widget until the app turns it on.
+    `setDraggable(true)` drags what the widget has to give (an `ImageView` its picture and the
+    file it came from), and `setDraggable(() => content)` drags whatever the app says. A smaller
+    picture of an `ImageView` or `Icon` follows the pointer.
   - The widgets it goes over see what it is, and accept it or not, in `onDragOver`.
   - Where it's dropped hears `onDragDropped`, and the source hears `onDragDone`, saying whether
     it was moved or copied. Ctrl copies; Escape abandons it.

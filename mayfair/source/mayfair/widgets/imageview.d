@@ -1,6 +1,7 @@
 module mayfair.widgets.imageview;
 
 import mayfair.accessibility;
+import mayfair.clipboard : ClipboardContent;
 import mayfair.images;
 import mayfair.layout;
 import mayfair.properties;
@@ -100,10 +101,67 @@ protected:
         auto m = Tvg_Matrix(sx, 0, ox, 0, sy, oy, 0, 0, 1);
         tvg_paint_set_transform(_picture, &m);
         _placed = Bounds(ox, oy, _naturalWidth * sx, _naturalHeight * sy);
+        _placedX = ox - x;
+        _placedY = oy - y;
     }
 
     /// Where paint() last put the picture, in points: for a subclass drawing it some other way.
     final Bounds placed() const nothrow @nogc { return _placed; }
+
+    // Dragged (see Widget.setDraggable): its picture, and the file it was read from, if it was,
+    // which is what a file manager or a mail takes
+    override ClipboardContent dragContent()
+    {
+        import std.file : exists, isFile;
+        if (!_image || _image.error)
+            return null;
+        auto content = new ClipboardContent;
+        try
+        {
+            const from = _image.name;
+            if (from.length && exists(from) && isFile(from))
+                content.putFiles([from]);
+        }
+        catch (Exception) {}
+        content.putImage(_image);
+        return content.formats.length ? content : null;
+    }
+
+    // A copy of the picture, no bigger than a big icon, held where it was picked up
+    override Widget makeDragView(float pressX, float pressY, out float x, out float y)
+    {
+        if (!_image || _image.error)
+            return null;
+        float w, h, s;
+        if (!dragSize(w, h, s))
+            return null;
+        auto view = new ImageView(_image);
+        view.setFitWidth(w * s);
+        view.setFitHeight(h * s);
+        holdAt(pressX, pressY, w, h, s, x, y);
+        return view;
+    }
+
+    // How big the picture's drawn, and the scale that brings it to a drag's size
+    final bool dragSize(out float w, out float h, out float s) const nothrow @nogc
+    {
+        enum float most = 128;
+        w = _placed.width;
+        h = _placed.height;
+        if (!(w > 0 && h > 0))
+            return false;
+        const longest = w > h ? w : h;
+        s = longest > most ? most / longest : 1;
+        return true;
+    }
+
+    // Where a press at `pressX`, `pressY` is in the picture, shrunk by `s`
+    final void holdAt(float pressX, float pressY, float w, float h, float s, out float x, out float y) const nothrow @nogc
+    {
+        float clamp(float v, float hi) { return v < 0 ? 0 : v > hi ? hi : v; }
+        x = clamp(pressX - _placedX, w) * s;
+        y = clamp(pressY - _placedY, h) * s;
+    }
 
     /*
         The size it asks the layout for, before padding: JavaFX's ImageView's. With nothing to fit
@@ -190,6 +248,7 @@ private:
     Tvg_Paint _holder, _picture;
     float _naturalWidth = 0, _naturalHeight = 0;
     Bounds _placed;
+    float _placedX = 0, _placedY = 0; // where it is in the widget
 
     void load() nothrow
     {

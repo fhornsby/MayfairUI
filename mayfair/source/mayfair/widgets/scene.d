@@ -1064,6 +1064,10 @@ package(mayfair):
         return board;
     }
 
+    /// Where the primary button last went down, in points from the window's top left: where
+    /// something dragged was picked up, which dragDetected comes a little after.
+    package(mayfair) float[2] pressedAt() const nothrow @nogc { return [pressX, pressY]; }
+
     /// Whether a drag and drop started in the app is going on.
     public bool draggingInApp() const nothrow @nogc { return dragSource !is null; }
 
@@ -1229,7 +1233,8 @@ package(mayfair):
     */
     void repick()
     {
-        if (pointerInside)
+        // Not through a drag and drop, which hovers nothing -- nor shows the tooltips hovering would
+        if (pointerInside && !dragSource)
             hoverOver(pickAt(pointerX, pointerY));
     }
 
