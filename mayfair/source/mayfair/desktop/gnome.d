@@ -14,6 +14,7 @@ import mayfair.desktop;
         org.gnome.desktop.interface font-antialiasing     'grayscale' or 'rgba'
         org.gnome.desktop.interface font-rgba-order       'rgb', 'bgr', 'vrgb' or 'vbgr'
         org.gnome.desktop.wm.preferences button-layout    which window buttons go where
+        org.gnome.desktop.interface color-scheme          'prefer-dark', 'prefer-light' or 'default'
 
     and failing GSettings, GTK's settings.ini for the icon theme.
 
@@ -45,7 +46,7 @@ package(mayfair) DesktopSettings gnomeSettings()
 /// What `gsettings list-recursively org.gnome.desktop.interface` says, for Mayfair.
 package(mayfair) DesktopSettings fromInterface(string listed, bool oriel) pure @safe
 {
-    string iconTheme, antialiasing, order;
+    string iconTheme, antialiasing, order, scheme;
     foreach (line; lines(listed))
     {
         // "org.gnome.desktop.interface icon-theme 'Adwaita'": the schema, the key, the value
@@ -56,8 +57,14 @@ package(mayfair) DesktopSettings fromInterface(string listed, bool oriel) pure @
             antialiasing = value;
         else if (key == "font-rgba-order" && !oriel)
             order = value;
+        else if (key == "color-scheme")
+            scheme = value;
     }
-    return settingsFrom(iconTheme, null, antialiasing, order);
+    auto s = settingsFrom(iconTheme, null, antialiasing, order);
+    // GNOME's "default" is light, as its own apps are then
+    if (scheme.length)
+        s.colourScheme = scheme == "prefer-dark" ? ColourPreference.dark : ColourPreference.light;
+    return s;
 }
 
 private:
@@ -212,6 +219,8 @@ unittest
     assert(o.textAntialiasing == TextAntialiasing.unset && o.subpixelOrder == SubpixelOrder.unset);
 
     assert(fromInterface("", false) == DesktopSettings.init, "gsettings not there");
+    assert(fromInterface("org.gnome.desktop.interface color-scheme 'prefer-dark'\n", false).colourScheme == ColourPreference.dark);
+    assert(fromInterface("org.gnome.desktop.interface color-scheme 'default'\n", false).colourScheme == ColourPreference.light);
     assert(quoted("'close,minimize:'\n") == "close,minimize:" && quoted("1.0") is null);
     assert(iniValue("[Settings]\ngtk-theme-name=Adwaita\ngtk-icon-theme-name = Papirus\n", "gtk-icon-theme-name") == "Papirus");
     assert(iniValue("[Settings]\ngtk-icon-theme-name=\n", "gtk-icon-theme-name") is null);

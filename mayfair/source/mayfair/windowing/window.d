@@ -1144,10 +1144,24 @@ package(mayfair):
     }
 }
 
-/// The desktop's light or dark preference, which SDL reads from the XDG portal on Linux. Light
-/// when there's none to read, as JavaFX's default is.
-package(mayfair) ColourScheme systemColourScheme() nothrow @nogc {
-    return SDL_GetSystemTheme() == SDL_SystemTheme.SDL_SYSTEM_THEME_DARK ? ColourScheme.dark : ColourScheme.light;
+/*
+    The desktop's light or dark preference, which SDL reads from the XDG portal on Linux. SDL asks
+    the portal once, as it starts, and gives up after 300 ms -- which GNOME's portal can take, being
+    started as it's first asked -- and then says nothing until it next changes: a dark desktop's
+    app would start light. So where SDL can't say, the desktop's own store does (GNOME's
+    color-scheme: see mayfair.desktop). Light when neither says, as JavaFX's default is.
+*/
+package(mayfair) ColourScheme systemColourScheme() nothrow {
+    switch (SDL_GetSystemTheme()) {
+        case SDL_SystemTheme.SDL_SYSTEM_THEME_DARK: return ColourScheme.dark;
+        case SDL_SystemTheme.SDL_SYSTEM_THEME_LIGHT: return ColourScheme.light;
+        default: break;
+    }
+    import mayfair.desktop : ColourPreference, Desktop;
+    try
+        return Desktop.settings().colourScheme == ColourPreference.dark ? ColourScheme.dark : ColourScheme.light;
+    catch (Exception)
+        return ColourScheme.light;
 }
 
 private:

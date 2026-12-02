@@ -64,6 +64,7 @@ DesktopBackend desktop;    // what the desktop does that SDL doesn't: see mayfai
 const(char)* rendererName; // the renderer the first window started
 //Frame state
 bool running;
+bool themeChanged; // the desktop went light or dark, since the last update
 ulong lastUpdate;          // when update() last ran, on traceNow()'s clock
 //What views' @autowired fields are filled with (see mayfair.autowire)
 Services services;
@@ -208,13 +209,7 @@ void handleEvent(ref const SDL_Event event) nothrow @nogc {
 
     switch (event.type) {
         case SDL_EventType.SDL_EVENT_SYSTEM_THEME_CHANGED:
-            // The desktop went light or dark: restyled in the next update, if the scene follows it
-            const scheme = systemColourScheme();
-            foreach (w; _windows)
-                if (w.sdl && scheme != w._scene.platformColourScheme) {
-                    w._scene.platformColourScheme = scheme;
-                    w._scene.restyleAll();
-                }
+            themeChanged = true; // heard in update(), which can ask the desktop's store
             break;
         case SDL_EventType.SDL_EVENT_QUIT:
             running = false;
@@ -307,6 +302,19 @@ Window windowOf(ref const SDL_Event event) nothrow @nogc {
 */
 void update() {
     freeRetiredNodes();
+    if (themeChanged) {
+        // The desktop went light or dark: restyled, if the scene follows it. Its store's read
+        // again, for when the portal says it's no preference (GNOME's default) and it's asked
+        import mayfair.desktop : Desktop;
+        themeChanged = false;
+        Desktop.refresh();
+        const scheme = systemColourScheme();
+        foreach (w; _windows)
+            if (w.sdl && scheme != w._scene.platformColourScheme) {
+                w._scene.platformColourScheme = scheme;
+                w._scene.restyleAll();
+            }
+    }
     foreach (w; _windows)
         if (w.sdl)
             w.beforeInput();

@@ -62,6 +62,9 @@ struct DesktopSettings
     string buttonLayout;                /// Which window buttons go where, as TitleBar reads it
     TextAntialiasing textAntialiasing;
     SubpixelOrder subpixelOrder;
+    /// Light or dark, as the desktop's own store has it: for when the XDG portal, which SDL
+    /// asks, can't say (see mayfair.windowing.window's systemColourScheme).
+    ColourPreference colourScheme;
 
     /// Takes whatever this hasn't been told from `other`.
     void fillFrom(const DesktopSettings other) pure nothrow @safe @nogc
@@ -74,8 +77,13 @@ struct DesktopSettings
             textAntialiasing = other.textAntialiasing;
         if (subpixelOrder == SubpixelOrder.unset)
             subpixelOrder = other.subpixelOrder;
+        if (colourScheme == ColourPreference.unset)
+            colourScheme = other.colourScheme;
     }
 }
+
+/// Whether the desktop's light or dark, where its store says.
+enum ColourPreference { unset, light, dark }
 
 /// Something that knows what the desktop wants, and says, leaving unset what it doesn't know.
 alias DesktopSource = DesktopSettings delegate();
