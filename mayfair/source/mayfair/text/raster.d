@@ -630,15 +630,23 @@ private void coverageCurve(float exponent, ref ubyte[256] table) nothrow @nogc
 }
 
 /*
-    A picture drawn in one colour -- a symbolic icon -- lifted as light text's coverage is (see
-    lightLift above): its edges are blended into sRGB too, so light strokes on a dark ground
-    look thinner and fainter than the same strokes dark on light. `pixels` are premultiplied
-    0xAARRGGBB, all in `colour`; dark colours are left as they are.
+    A picture drawn in one colour -- a symbolic icon -- with its edges blended as light would mix
+    them, where it's lighter than what's behind it.
+
+    Blended into sRGB values, as everything is drawn, a half-covered pixel of light ink on a dark
+    ground comes out much darker than half way in light: so light strokes look thinner and fainter
+    than the same strokes dark on light, which is how a dark theme's icons came to look spindly
+    beside a light theme's. Here each coverage is made the alpha that, blended in sRGB, gives what
+    blending in light would, from the ink's luminance and the ground's. Dark ink on a lighter
+    ground is left alone: blended in sRGB it wears a little weight, which reads well, and is how
+    the desktop's own icons look. Where what's behind isn't known, it's taken to be the ink's
+    opposite in lightness, as for text. `pixels` are premultiplied 0xAARRGGBB, all in `colour`.
 */
-package(mayfair) void liftLightInk(uint* pixels, size_t count, Colour colour) nothrow @nogc
+package(mayfair) void liftLightInk(uint* pixels, size_t count, Colour colour, Behind behind = Behind.init) nothrow @nogc
 {
     ubyte[256] table;
-    coverageCurve(lightLift(colour), table);
+    if (!linearInk(colour, behind, table))
+        return;
     foreach (ref p; pixels[0 .. count])
     {
         const a = p >> 24;
@@ -649,6 +657,44 @@ package(mayfair) void liftLightInk(uint* pixels, size_t count, Colour colour) no
         p = (lifted << 24) | (scaled((p >> 16) & 0xFF, lifted, a, lifted) << 16)
           | (scaled((p >> 8) & 0xFF, lifted, a, lifted) << 8) | scaled(p & 0xFF, lifted, a, lifted);
     }
+}
+
+/*
+    For ink in `colour` over `behind`, the alpha for each coverage that blends in sRGB as the
+    coverage would in light: false, with nothing to do, unless the ink's the lighter.
+*/
+private bool linearInk(Colour colour, Behind behind, ref ubyte[256] table) nothrow @nogc
+{
+    const ink = luminance(colour);
+    float ground;
+    if (behind.known)
+        ground = luminance(behind.colour);
+    else
+    {
+        const l = 100 - lightness(Colour(colour.r, colour.g, colour.b));
+        ground = l > 8 ? powf((l + 16) / 116, 3) : l * 27 / 24389.0f;
+    }
+    if (ink <= ground + 0.001f)
+        return false;
+    const si = srgb(ink), sg = srgb(ground);
+    foreach (i; 0 .. 256)
+    {
+        const a = (srgb(ground + i / 255.0f * (ink - ground)) - sg) / (si - sg);
+        table[i] = cast(ubyte)(a <= 0 ? 0 : a >= 1 ? 255 : a * 255 + 0.5f);
+    }
+    return true;
+}
+
+/// How much light `colour` gives, 0 for black and 1 for white.
+private float luminance(Colour c) nothrow @nogc
+{
+    return 0.2126f * linear(c.r) + 0.7152f * linear(c.g) + 0.0722f * linear(c.b);
+}
+
+/// A fraction of the light as an sRGB value, 0 to 1.
+private float srgb(float light) nothrow @nogc
+{
+    return light <= 0.0031308f ? 12.92f * light : 1.055f * powf(light, 1 / 2.4f) - 0.055f;
 }
 
 /// `colour` at `coverage` over `dst`, a premultiplied 0xAARRGGBB, as source-over does.
@@ -1074,14 +1120,21 @@ unittest
 
 unittest
 {
-    // A light icon's edges lifted as light text's are; a dark one's left as they are
+    // A light icon's edges blended as light would mix them; a dark one's left as they are
     uint[3] light = [0x80808080, 0xFFFFFFFF, 0];
     liftLightInk(light.ptr, light.length, Colour(255, 255, 255));
-    assert(light[0] >> 24 > 0x80 && (light[0] & 0xFF) == light[0] >> 24, "more of the edge, still premultiplied");
+    assert(light[0] >> 24 > 0xB0 && (light[0] & 0xFF) == light[0] >> 24, "half the light, nearer three quarters in sRGB; still premultiplied");
     assert(light[1] == 0xFFFFFFFF && light[2] == 0, "solid and clear stay so");
     uint[1] dark = [0x80000000];
     liftLightInk(dark.ptr, dark.length, Colour(0, 0, 0));
     assert(dark[0] == 0x80000000);
+    // Mid grey: lifted over a dark ground, left alone over a light one
+    uint[1] onDark = [0x804C4C4C];
+    liftLightInk(onDark.ptr, 1, Colour(0x98, 0x98, 0x9d), Behind.solid(Colour(0x1c, 0x1c, 0x1e)));
+    assert(onDark[0] >> 24 > 0x98, "a grey icon on a dark ground: its edges stand up");
+    uint[1] onLight = [0x80434345];
+    liftLightInk(onLight.ptr, 1, Colour(0x86, 0x86, 0x8b), Behind.solid(Colour(255, 255, 255)));
+    assert(onLight[0] == 0x80434345, "on a light one: as it was");
 }
 
 unittest

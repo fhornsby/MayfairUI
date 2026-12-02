@@ -9,7 +9,7 @@ import mayfair.clipboard : ClipboardContent;
 import mayfair.images;
 import mayfair.properties;
 import mayfair.renderers.thorvg;
-import mayfair.text.raster : liftLightInk, replacePicture;
+import mayfair.text.raster : Behind, liftLightInk, replacePicture;
 import mayfair.theme;
 import mayfair.widgets.imageview;
 import mayfair.widgets.widget;
@@ -149,6 +149,7 @@ private:
     size_t _pixelCount;
     int _drawnWidth, _drawnHeight;     // what it was drawn at, in pixels
     bool _stale = true;                // its colour or picture changed since
+    Behind _drawnOver;                 // what it was drawn over, for a symbolic one
 
     /*
         Shows the SVG as a bitmap of exactly the pixels it covers, on the pixel grid, drawn again
@@ -171,11 +172,14 @@ private:
         const pw = cast(int) roundf(at.width * s), ph = cast(int) roundf(at.height * s);
         if (pw <= 0 || ph <= 0 || naturalWidth <= 0 || naturalHeight <= 0)
             return;
-        if (_stale || pw != _drawnWidth || ph != _drawnHeight)
+        // What it's over, for a symbolic one's edges (see render): drawn again as that changes
+        const ground = _symbolic ? behind() : Behind.init;
+        if (_stale || pw != _drawnWidth || ph != _drawnHeight || ground != _drawnOver)
         {
-            if (!render(vector, pw, ph))
+            if (!render(vector, pw, ph, ground))
                 return;
             _stale = false;
+            _drawnOver = ground;
             _drawnWidth = pw;
             _drawnHeight = ph;
         }
@@ -186,7 +190,7 @@ private:
     }
 
     // Draws a copy of `vector`, recoloured as it is, `w` by `h` pixels, into the bitmap
-    bool render(Tvg_Paint vector, int w, int h) nothrow @nogc
+    bool render(Tvg_Paint vector, int w, int h, Behind ground) nothrow @nogc
     {
         const count = cast(size_t) w * h;
         if (count > _pixelCount)
@@ -212,10 +216,11 @@ private:
         tvg_canvas_draw(_rasteriser, false);
         tvg_canvas_sync(_rasteriser);
         tvg_canvas_remove(_rasteriser, null); // and frees the copy
-        // A symbolic icon is all in iconColour, so its edges can be lifted as light text's are,
-        // and stand up as well light on dark as dark on light (see mayfair.text.raster)
+        // A symbolic icon is all in iconColour, so its edges can be blended as light mixes, where
+        // it's lighter than what it's over, and stand up as well light on dark as dark on light
+        // (see mayfair.text.raster)
         if (_symbolic)
-            liftLightInk(_pixels, count, _iconColour);
+            liftLightInk(_pixels, count, _iconColour, ground);
         _bitmap = replacePicture(holder, _bitmap, _pixels, w, h);
         return true;
     }
