@@ -13,7 +13,7 @@
 		}
 	},
 	"preGenerateCommands": [
-		"$PACKAGE_DIR/native/build.sh $MAYFAIR_PACKAGE_DIR"
+		"$PACKAGE_DIR/native/build.sh $PACKAGE_DIR/../mayfair"
 	],
 	"importPaths": [
 		"source",

@@ -491,6 +491,7 @@ protected:
             case MouseEventType.clicked:
             case MouseEventType.entered:
             case MouseEventType.exited:
+            case MouseEventType.dragDetected: // a drag selects, or goes to the program: nothing to drag and drop
                 break;
         }
         _lastColumn = column;
