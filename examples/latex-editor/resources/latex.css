@@ -16,22 +16,23 @@
     colour: var(--secondary-text);
 }
 
-/* The editor's tabs and the PDF's toolbar the same height, so the lines under them meet */
+/* The editor's tabs and the PDF's toolbar the same height, so the lines under them meet. The
+   toolbar's ends are in line with the page's edges, as PdfView fits it to the width: 16 points in */
 .toolbar {
-    padding: 0 8 0 8;
-    min-height: 40;
-    max-height: 40;
+    padding: 0 16 0 16;
+    min-height: 46;
+    max-height: 46;
     background-colour: var(--divider), var(--page);
     background-insets: 0, 0 0 1 0;
 }
 
 .editor-pane .tab-pane > .tab-header-area {
-    min-height: 40;
-    max-height: 40;
+    min-height: 46;
+    max-height: 46;
 }
 
 .editor-pane .tab {
-    padding: 11 14 12 14;
+    padding: 14 14 15 14;
 }
 
 .toolbar .button, .toolbar .toggle-button, .title-bar .button, .title-bar .toggle-button, .title-bar .menu-button,
@@ -44,6 +45,20 @@
     --base: var(--accent);
     --hover-base: var(--accent);
     colour: white;
+}
+
+/* Auto and Logs: buttons, but quieter than Recompile -- a faint fill, solid while on */
+.toolbar .toggle-button.soft {
+    --base: var(--row-hover);
+    --hover-base: var(--row-selected);
+}
+
+.toolbar .toggle-button.soft:selected {
+    --face: var(--selected-base);
+}
+
+.toolbar .toggle-button.soft:selected:hover {
+    --face: var(--selected-hover-base);
 }
 
 .toolbar .recompile {

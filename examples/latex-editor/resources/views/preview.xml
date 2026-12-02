@@ -11,10 +11,10 @@
 <root styleClass="page preview-pane">
     <Row styleClass="toolbar" spacing="8" alignment="centreLeft">
         <Button id="compileButton" styleClass="recompile"/> <!-- the compile command: see useCompile -->
-        <ToggleButton id="autoButton" text="%auto_compile" onAction="autoChanged"/>
-        <ToggleButton id="logsButton" text="%logs" onAction="toggleLogs"/>
+        <ToggleButton id="autoButton" text="%auto_compile" styleClass="soft" onAction="autoChanged"/>
+        <ToggleButton id="logsButton" text="%logs" styleClass="soft" onAction="toggleLogs"/>
         <Row grow="1"/>
-        <Label id="pageLabel" minWidth="0"/> <!-- "Page 1 of 3": cut short first, in a narrow pane -->
+        <Label id="pageLabel" minWidth="0"/> <!-- "1 / 3": cut short first, in a narrow pane -->
         <Row spacing="2" alignment="centreLeft">
             <Button onAction="zoomOut" tooltip="%zoom_out" accessibleText="%zoom_out">
                 <graphic><Icon iconName="zoom-out-symbolic"/></graphic>

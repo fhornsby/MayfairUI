@@ -22,7 +22,7 @@
     <string id="one_warning">1 warning</string>
     <string id="warnings">{0} warnings</string>
     <string id="no_problems">No errors or warnings</string>
-    <string id="page_of">Page {0} of {1}</string>
+    <string id="page_of">{0} / {1}</string>
     <string id="zoom_in">Zoom in</string>
     <string id="zoom_out">Zoom out</string>
     <string id="fit_width">Fit to width</string>
