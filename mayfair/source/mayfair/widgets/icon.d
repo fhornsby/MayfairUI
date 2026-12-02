@@ -201,21 +201,35 @@ private:
             _pixels = grown;
             _pixelCount = count;
         }
-        memset(_pixels, 0, count * uint.sizeof);
         if (!_rasteriser)
             _rasteriser = tvg_swcanvas_create(TVG_ENGINE_OPTION_NONE);
         if (!_rasteriser)
             return false;
         tvg_swcanvas_set_target(_rasteriser, _pixels, w, w, h, TVG_COLORSPACE_ARGB8888);
-        auto copy = tvg_paint_duplicate(vector);
-        tvg_paint_set_visible(copy, true); // the vector's hidden, and the copy with it
-        auto m = Tvg_Matrix(w / naturalWidth, 0, 0, 0, h / naturalHeight, 0, 0, 0, 1);
-        tvg_paint_set_transform(copy, &m);
-        tvg_canvas_add(_rasteriser, copy);
-        tvg_canvas_update(_rasteriser);
-        tvg_canvas_draw(_rasteriser, false);
-        tvg_canvas_sync(_rasteriser);
-        tvg_canvas_remove(_rasteriser, null); // and frees the copy
+        // A small symbolic icon on the pixel grid: a stroke a pixel wide that lands between two
+        // pixels is drawn as two at half strength, which looks faint -- and fainter light on
+        // dark. So it's tried half a pixel either way, across and down, and drawn where it comes
+        // out sharpest: a cheap hinting, as fonts are hinted, done only as it's drawn again.
+        float dx = 0, dy = 0;
+        if (_symbolic && w <= 48 && h <= 48)
+        {
+            static immutable float[3] shifts = [0, -0.5f, 0.5f];
+            ulong best = 0;
+            foreach (sy; shifts)
+                foreach (sx; shifts)
+                {
+                    draw(vector, w, h, sx, sy);
+                    const score = sharpness(count);
+                    // Where it is first; moved only for a clear gain, so a sharp one stays put
+                    if ((sx == 0 && sy == 0) || score > best + best / 50)
+                    {
+                        best = score;
+                        dx = sx;
+                        dy = sy;
+                    }
+                }
+        }
+        draw(vector, w, h, dx, dy);
         // A symbolic icon is all in iconColour, so its edges can be blended as light mixes, where
         // it's lighter than what it's over, and stand up as well light on dark as dark on light
         // (see mayfair.text.raster)
@@ -223,6 +237,34 @@ private:
             liftLightInk(_pixels, count, _iconColour, ground);
         _bitmap = replacePicture(holder, _bitmap, _pixels, w, h);
         return true;
+    }
+
+    // Draws a copy of `vector` into the bitmap, `w` by `h` pixels, moved `dx`, `dy` pixels
+    void draw(Tvg_Paint vector, int w, int h, float dx, float dy) nothrow @nogc
+    {
+        memset(_pixels, 0, cast(size_t) w * h * uint.sizeof);
+        auto copy = tvg_paint_duplicate(vector);
+        tvg_paint_set_visible(copy, true); // the vector's hidden, and the copy with it
+        auto m = Tvg_Matrix(w / naturalWidth, 0, dx, 0, h / naturalHeight, dy, 0, 0, 1);
+        tvg_paint_set_transform(copy, &m);
+        tvg_canvas_add(_rasteriser, copy);
+        tvg_canvas_update(_rasteriser);
+        tvg_canvas_draw(_rasteriser, false);
+        tvg_canvas_sync(_rasteriser);
+        tvg_canvas_remove(_rasteriser, null); // and frees the copy
+    }
+
+    // How sharp what's drawn is: each pixel's coverage, squared, summed -- a line a pixel wide
+    // whole in one column scores twice what it does split half and half across two
+    ulong sharpness(size_t count) const nothrow @nogc
+    {
+        ulong sum;
+        foreach (p; _pixels[0 .. count])
+        {
+            const a = p >> 24;
+            sum += a * a;
+        }
+        return sum;
     }
 
     void applySize()
