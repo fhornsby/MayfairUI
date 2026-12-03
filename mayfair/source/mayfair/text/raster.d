@@ -518,7 +518,10 @@ package(mayfair) Tvg_Paint replacePicture(Tvg_Paint holder, Tvg_Paint old, const
     that. What's behind is taken to be the text's opposite in lightness when it isn't known, as
     Skia guesses: mid grey is the worst case either way, and white or black text is left alone.
 
-    The stronger of the two.
+    Both, one after the other, as they're for different things: the first puts light text's edges
+    back to the light they should have, and the second adds to that for want of contrast. White on
+    a mid blue or red -- a chat's own bubbles, a button -- needs both: with only the stronger, the
+    gamma curve, its stems came out pale and soft, never quite white.
 */
 package(mayfair) float inkExponent(Colour colour, Behind behind, float ppem) nothrow @nogc
 {
@@ -527,7 +530,7 @@ package(mayfair) float inkExponent(Colour colour, Behind behind, float ppem) not
     const bySize = ppem <= small ? 1 : ppem >= 2 * small ? 0 : (2 * small - ppem) / small;
     const forContrast = 1 - (1 - Theme.text_contrast_lift) * byContrast * bySize;
     const forLight = lightLift(colour);
-    return forContrast < forLight ? forContrast : forLight;
+    return forContrast * forLight;
 }
 
 /*
@@ -591,10 +594,12 @@ unittest
     // Not known what's behind: black is left alone, grey isn't
     assert(inkExponent(Colour(0, 0, 0), Behind.init, 14) == 1);
     assert(inkExponent(grey, Behind.init, 14) < 0.8f);
-    // Never past text_contrast_lift, or light text's own lift
+    // Never past text_contrast_lift and light text's own lift together
     const pale = Colour(0xf0, 0xf0, 0xf3);
-    const floor = lightLift(pale) < Theme.text_contrast_lift ? lightLift(pale) : Theme.text_contrast_lift;
-    assert(inkExponent(pale, light, 8) >= floor - 1e-4f);
+    assert(inkExponent(pale, light, 8) >= lightLift(pale) * Theme.text_contrast_lift - 1e-4f);
+    // White on a mid blue gets both: more than the gamma curve alone
+    const blue = Behind.solid(Colour(0x00, 0x7a, 0xff));
+    assert(inkExponent(Colour(255, 255, 255), blue, 14) < lightLift(Colour(255, 255, 255)) - 0.1f);
     // Subpixel colours: all of them for near-black on light, few for grey, at any size
     assert(subpixelShare(Colour(0x1d, 0x1d, 0x1f), light) == 1);
     assert(subpixelShare(grey, light) < 0.2f);
