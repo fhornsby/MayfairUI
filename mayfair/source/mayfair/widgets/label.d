@@ -104,6 +104,13 @@ public:
     */
     mixin(declareProperty!(bool, "selectable", "false", q{ selectableChanged(); }));
 
+    /*
+        Whether a selectable label shows its Copy and Select All only while some of it is
+        selected, and otherwise leaves the right click to what it's in, for that to show its own
+        menu: a chat message's bubble, a table's cell (whose menu copies the rows).
+    */
+    mixin(declareProperty!(bool, "menuOnlyForSelection", "false"));
+
     /// The colour behind selected text. JavaFX's selection-colour, as a text field's.
     mixin(declareStyleableProperty!(Colour, "highlightFill", "selection-colour", "Colour(0, 0, 0, 0)", q{ invalidate(); }));
 
@@ -215,7 +222,7 @@ protected:
 
     override Popup defaultContextMenu()
     {
-        if (!_selectable || (menuOnlyForSelection && _anchor == _caret))
+        if (!_selectable || (_menuOnlyForSelection && _anchor == _caret))
             return null;
         _menu = new ContextMenu()
             .add(new MenuItem("Copy", { copy(); }).accelerator(StandardShortcut.copy).disable(_anchor == _caret))
@@ -548,11 +555,6 @@ private:
     size_t _dragStart, _dragEnd;    // and what it selected, which a drag keeps
     ContextMenu _menu;              // its own context menu, as last shown
     AccessibleText _accessibleText; // its text as a screen reader was last given it, if it's selectable
-
-package:
-    // Whether it has a menu of its own only while something's selected, leaving what it's in to
-    // show its own otherwise: a table's cell does, so a right click on one copies the rows
-    bool menuOnlyForSelection;
 }
 
 /// What a line of text too long for its room does. JavaFX's OverrunStyle, less the ones that cut

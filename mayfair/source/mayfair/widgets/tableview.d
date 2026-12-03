@@ -356,7 +356,7 @@ private:
             auto cell = new Label("").accessibleRole(AccessibleRole.cell);
             cell.styleClass.remove("label");
             cell.styleClass.add("table-cell");
-            cell.menuOnlyForSelection = true;
+            cell.setMenuOnlyForSelection(true);
             cell.setSelectable(_selectableText || c._selectable);
             if (c._alignment == Alignment.end)
                 cell.setTextAlignment(TextAlignment.right);
