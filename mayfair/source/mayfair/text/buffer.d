@@ -65,7 +65,12 @@ enum Underline { none, single, squiggle }
 
 /*
     A style for part of the text: GtkTextTag. Unset parts leave the text as it is; where tags
-    overlap, the higher `priority` wins, and among equals the one applied last.
+    overlap, the higher `priority` wins, and among equals the one applied last. Bold, italic,
+    monospace, underlines and strike-throughs add up: what's under two tags, one bold and one
+    italic, is both.
+
+    It styles a Label's text too (see Label.setStyledText), where `link` makes what it's on a link
+    to click; a TextView doesn't follow links, nor draw monospace differently from its font.
 */
 final class TextTag
 {
@@ -76,14 +81,18 @@ final class TextTag
     bool hasForeground, hasBackground;
     Colour foreground, background;
     bool bold, italic, strikethrough;
+    bool monospace;              /// In the platform's monospaced family, as code is (Label only)
     Underline underline;
     Colour underlineColour;      /// Its colour; the text's, if it's left clear
+    string link;                 /// Where clicking it goes, if anywhere (Label only)
 
     TextTag colour(Colour c) { foreground = c; hasForeground = true; return this; }
     TextTag fill(Colour c) { background = c; hasBackground = true; return this; }
     TextTag weight(bool isBold) { bold = isBold; return this; }
     TextTag slanted(bool isItalic) { italic = isItalic; return this; }
     TextTag struck(bool isStruck) { strikethrough = isStruck; return this; }
+    TextTag mono(bool isMono) { monospace = isMono; return this; }
+    TextTag linking(string url) { link = url; return this; }
     TextTag underlined(Underline u, Colour c = Colour(0, 0, 0, 0)) { underline = u; underlineColour = c; return this; }
     TextTag ranked(int p) { priority = p; return this; }
 }

@@ -426,3 +426,17 @@ enum Cursor
     resizeHorizontal,
     resizeVertical,
 }
+
+/// A link clicked: in a LiteWebView, or a Label's styled text.
+struct LinkEvent
+{
+    string url;       /// As the page has it: "other.html#part", "#part", "https://..."
+    string location;  /// Where it leads: the file's path, or the URL itself if it's not a file
+    bool consumed;
+
+    /// Stops the link being followed.
+    void consume() nothrow @nogc { consumed = true; }
+}
+
+/// What a LiteWebView or a Label calls when a link's clicked.
+alias LinkHandler = void delegate(ref LinkEvent event);

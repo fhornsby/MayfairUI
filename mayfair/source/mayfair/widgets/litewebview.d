@@ -414,20 +414,6 @@ private:
     }
 }
 
-/// A link in a LiteWebView, clicked.
-struct LinkEvent
-{
-    string url;       /// As the page has it: "other.html#part", "#part", "https://..."
-    string location;  /// Where it leads: the file's path, or the URL itself if it's not a file
-    bool consumed;
-
-    /// Stops the view following it.
-    void consume() nothrow @nogc { consumed = true; }
-}
-
-/// What a LiteWebView calls when a link's clicked.
-alias LinkHandler = void delegate(ref LinkEvent event);
-
 /// Yoga measuring the page: as big as the document, as last laid out.
 private extern(C) YGSize measurePage(YGNodeConstRef node, float width, YGMeasureMode widthMode,
                                         float height, YGMeasureMode heightMode) nothrow @nogc

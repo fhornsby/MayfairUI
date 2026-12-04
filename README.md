@@ -98,7 +98,9 @@ and adds the toolkit around them.
   `Shortcut` as a modifier is Ctrl, or Command on macOS, and each shortcut writes itself as the
   platform does in menus.
 - **Text:** full Unicode: shaping (HarfBuzz), bidirectional text, line breaking, and
-  selectable, copyable labels.
+  selectable, copyable labels. A label's text can be styled in parts, as JavaFX's TextFlow's
+  can: bold, italic, monospaced, coloured, on a tint, underlined, struck through, or links to
+  click (`Label.setStyledText`, with the `TextTag`s a `TextView` uses).
 - **Text editing:** `TextView` and `TextBuffer`, as GTK has them. It scales to files of
   hundreds of thousands of lines.
   - Undo and redo.

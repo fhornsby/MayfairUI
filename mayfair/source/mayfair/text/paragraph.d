@@ -1,7 +1,9 @@
 module mayfair.text.paragraph;
 
 import mayfair.renderers.thorvg : Tvg_Paint;
+import mayfair.text.buffer : TagSpan;
 import mayfair.text.font;
+import mayfair.text.fonts : fontNamed = font, monospaceFont;
 import mayfair.text.linebreak;
 import mayfair.text.outline;
 import mayfair.text.shaping;
@@ -29,15 +31,28 @@ import mayfair.text.shaping;
     runs of it, and a line is a stretch of its hard line, so the stretch's glyphs come out in the
     order shaping it alone would have put them. What isn't the same is kerning between the two
     characters either side of a break -- a fraction of a point, at the end of a line.
+
+    Parts of it can be bold, italic or monospaced, given tags that say so (see TextTag): each
+    stretch of one style is shaped in its own font, and laid after the last. Its lines are as far
+    apart as the tallest of its fonts needs, so they stay evenly spaced. The stretches are laid out
+    in the text's order, so in right-to-left text a styled word is in the right place only if it's
+    all of a run in one direction: what a chat message or a label's styling usually is.
 */
 struct Paragraph
 {
 public:
-    /// Lays `text` out in `font`. The work that doesn't depend on the width, done now.
-    this(Font font, string text)
+    /// Lays `text` out in `font`, and what `spans` make bold, italic or monospaced in theirs. The
+    /// work that doesn't depend on the width, done now.
+    this(Font font, string text, const(TagSpan)[] spans = null)
     {
         this.font = font;
         this.text = text;
+        this.spans = spans;
+        if (font)
+        {
+            _lineHeight = font.lineHeight;
+            _ascender = font.ascender;
+        }
 
         // Where lines may and must break: brks[i] is about the break after byte i
         auto brks = new char[text.length];
@@ -79,9 +94,73 @@ public:
 
     Font font;
     string text;
+    const(TagSpan)[] spans;
 
-    float lineHeight() const nothrow @nogc { return font ? (cast() font).lineHeight : 0; }
-    float ascender() const nothrow @nogc { return font ? (cast() font).ascender : 0; }
+    /// How far apart its lines are, and how far down each one's baseline is: the most any of its
+    /// fonts needs.
+    float lineHeight() const nothrow @nogc { return _lineHeight; }
+    float ascender() const nothrow @nogc { return _ascender; }
+
+    /*
+        Bytes `start` to `end` of the text, which mustn't cross a line break, shaped as one line
+        in the fonts its styling says: what a line is drawn with, for working out where a caret
+        or a click goes in it.
+    */
+    GlyphRun shapeRange(size_t start, size_t end)
+    {
+        GlyphRun run;
+        float pen = 0;
+        pieces(start, end, (size_t a, size_t b, Font f) {
+            auto part = shapeText(f, text[a .. b]);
+            foreach (g; part.glyphs)
+            {
+                g.cluster += cast(uint) (a - start);
+                g.x += pen;
+                run.glyphs ~= g;
+            }
+            pen += part.width;
+            run.rightToLeft |= part.rightToLeft;
+            return 0;
+        });
+        run.width = pen;
+        return run;
+    }
+
+    /*
+        Each stretch of bytes `start` to `end` in one font, in order, as (from, to, font): where a
+        tag's bold, italic or monospace starts or stops, the font changes. Unstyled text is one
+        stretch, in the paragraph's font.
+    */
+    int pieces(size_t start, size_t end, scope int delegate(size_t, size_t, Font) each)
+    {
+        import std.algorithm : sort, uniq;
+        import std.array : array;
+
+        if (start >= end)
+            return 0;
+        size_t[] cuts = [start, end];
+        foreach (ref sp; spans)
+            if (sp.tag && (sp.tag.bold || sp.tag.italic || sp.tag.monospace))
+                foreach (c; [sp.start, sp.end])
+                    if (c > start && c < end)
+                        cuts ~= c;
+        cuts = cuts.sort.uniq.array;
+        foreach (k; 0 .. cuts.length - 1)
+        {
+            const a = cuts[k], b = cuts[k + 1];
+            bool bold, italic, mono;
+            foreach (ref sp; spans)
+                if (sp.tag && sp.start <= a && sp.end >= b)
+                {
+                    bold |= sp.tag.bold;
+                    italic |= sp.tag.italic;
+                    mono |= sp.tag.monospace;
+                }
+            if (auto r = each(a, b, styled(bold, italic, mono)))
+                return r;
+        }
+        return 0;
+    }
 
     /*
         The lines at `maxWidth` points: as many as fit, broken where the text allows. Infinity
@@ -185,6 +264,7 @@ private:
     }
 
     Block[] blocks;
+    float _lineHeight = 0, _ascender = 0;
     float[] advanceBefore;   // how far the pen has gone before each byte, within its block
     bool[] clusterStart;     // whether a byte starts something drawn: where a word can break if it has to
     Line[] lineBuffer;
@@ -194,7 +274,7 @@ private:
         Block block;
         block.start = start;
         block.end = visible;
-        block.run = shapeText(font, text[start .. visible]);
+        block.run = spans.length ? shapeRange(start, visible) : shapeText(font, text[start .. visible]);
 
         // Each glyph's advance goes to the byte it came from; a ligature's all to its first
         auto advance = new float[visible - start + 1];
@@ -215,6 +295,21 @@ private:
             if (i + 1 < visible && brks[i] == LINEBREAK_ALLOWBREAK)
                 block.breaks ~= i + 1;
         blocks ~= block;
+    }
+
+    // The paragraph's font, made bold, italic or monospaced; and the lines as tall as it needs
+    Font styled(bool bold, bool italic, bool mono)
+    {
+        if (!bold && !italic && !mono)
+            return font;
+        const weight = bold ? FontWeight.bold : font.weight;
+        const slanted = italic || font.italic;
+        auto f = mono ? monospaceFont(font.size, weight, slanted) : fontNamed(font.family, font.size, weight, slanted);
+        if (f.lineHeight > _lineHeight)
+            _lineHeight = f.lineHeight;
+        if (f.ascender > _ascender)
+            _ascender = f.ascender;
+        return f;
     }
 
     float width(size_t from, size_t to) const nothrow @nogc
@@ -302,4 +397,33 @@ unittest
     assert(cut.start == 0 && cut.end == 7 && cut.width == oneTwo);
     assert(p.truncated(line, 0).end == 0);
     assert(p.truncated(line, float.infinity).end == 13);
+}
+
+unittest
+{
+    import mayfair.text.buffer : TextTag;
+    import mayfair.text.fonts : defaultFont;
+    auto font = defaultFont(14);
+    const text = "plain bold code";
+    auto bold = new TextTag().weight(true), code = new TextTag().mono(true);
+    auto p = Paragraph(font, text, [TagSpan(6, 10, bold), TagSpan(11, 15, code)]);
+    auto plain = Paragraph(font, text);
+
+    // Bold and monospaced are wider than the same letters plain, and the lines wrap by them
+    const styledWidth = p.lines(float.infinity)[0].width, plainWidth = plain.lines(float.infinity)[0].width;
+    assert(styledWidth > plainWidth);
+    assert(p.lineHeight >= plain.lineHeight && p.ascender >= plain.ascender);
+
+    // Three stretches, in their fonts; the glyphs still say where in the text they're from
+    size_t n;
+    p.pieces(0, text.length, (size_t a, size_t b, Font f) {
+        assert(n != 1 || (a == 6 && b == 10 && f.weight == FontWeight.bold));
+        assert(n != 3 || (a == 11 && b == 15 && f !is font));
+        n++;
+        return 0;
+    });
+    assert(n == 4); // "plain ", "bold", " ", "code"
+    auto run = p.shapeRange(6, 15);
+    assert(run.glyphs[0].cluster == 0 && run.glyphs[$ - 1].cluster == 8);
+    assert(run.width > 0);
 }

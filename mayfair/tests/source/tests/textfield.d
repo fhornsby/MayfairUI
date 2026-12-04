@@ -353,3 +353,58 @@ void selectableLabel()
         d.ui({ d.check(menu is null, "nor is there a menu"); });
     });
 }
+
+/// A label with styled text: bold wider than plain, a link that shows the hand and is followed
+/// when clicked, but not when a selection's dragged across it, and styling gone with new text.
+void styledLabel()
+{
+    Label label, plain;
+    string followed;
+    enum text = "Read the docs first";
+    run("label: styled text and links", {
+        auto link = new TextTag().colour(Colour(2, 132, 199)).underlined(Underline.single).linking("https://example.org/docs");
+        auto bold = new TextTag().weight(true);
+        auto code = new TextTag().mono(true).fill(Colour(0, 0, 0, 20));
+        label = new Label().selectable(true);
+        label.setStyledText(text, [TagSpan(0, 4, code), TagSpan(9, 14, link), TagSpan(15, 19, bold)]);
+        label.setOnLinkClicked((ref LinkEvent e) { followed = e.url; e.consume(); });
+        plain = new Label(text);
+        return cast(Widget) new Column().fillWidth(false).padding(20).spacing(10).add(label).add(plain);
+    }, (Driver d) {
+        Bounds b;
+        float read, the, docs, first, lineHeight;
+        d.ui({
+            d.check(label.boundsInScene.width > plain.boundsInScene.width, "bold and monospaced take more room than plain");
+            b = label.boundsInScene;
+            auto p = Paragraph(label.font, text, label.spans);
+            auto line = editableLine(p.shapeRange(0, text.length), text);
+            read = b.minX + line.xAt(1);
+            the = b.minX + line.xAt(5) + 1;
+            docs = b.minX + line.xAt(11);
+            first = b.minX + line.xAt(16);
+            lineHeight = p.lineHeight;
+        });
+        const y = b.minY + lineHeight / 2;
+
+        d.move(docs, y);
+        d.ui({ d.expect(label.cursor, Cursor.hand, "the hand over the link"); });
+        d.move(first, y);
+        d.ui({ d.expect(label.cursor, Cursor.text, "and the I-beam off it, as it's selectable"); });
+
+        d.click(docs, y);
+        d.ui({ d.expect(followed, "https://example.org/docs", "clicking the link follows it"); });
+        d.ui({ followed = null; });
+        d.click(read, y);
+        d.ui({ d.expect(followed, null, "clicking elsewhere doesn't"); });
+
+        d.press(the, y);
+        d.move(docs, y);
+        d.release(docs, y);
+        d.ui({
+            d.expect(label.selectedText, "the do", "a drag selects across the styles, by where they are");
+            d.expect(followed, null, "and doesn't follow the link it ends on");
+        });
+
+        d.ui({ label.setText("plain now"); d.expect(label.spans.length, 0, "new text, no styling"); });
+    });
+}

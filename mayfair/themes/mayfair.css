@@ -110,6 +110,8 @@
 
 .label {
     colour: var(--text);
+    link-colour: var(--accent);       /* links in styled text */
+    code-background: #8080802e;       /* and inline code's tint, grey to suit light or dark */
 }
 
 .label:disabled {

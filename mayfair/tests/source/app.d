@@ -34,6 +34,7 @@ void main(string[] args)
     tests.textfield.password();
     tests.textfield.contextMenu();
     tests.textfield.selectableLabel();
+    tests.textfield.styledLabel();
     tests.properties.bindings();
     tests.properties.textFieldText();
     tests.properties.layout();

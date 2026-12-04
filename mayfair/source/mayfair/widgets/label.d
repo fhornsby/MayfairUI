@@ -47,6 +47,16 @@ import mayfair.widgets.widget;
     Given less room than its text needs -- a table's cell, a row that's squeezed -- a line ends in
     an ellipsis where it's cut short, as JavaFX's does, rather than running on past the label's
     edge: see textOverrun.
+
+    Parts of its text can be styled, as JavaFX's TextFlow's Texts are, by the tags a TextView's
+    are (see TextTag): bold, italic, monospaced, coloured, on a fill of their own, underlined,
+    struck through, or links to click. A link shows the pointing hand, and clicking it opens it in
+    the browser, or whatever setOnLinkClicked says instead. Links are the link-colour, and
+    monospaced text on the code-background, where their tags don't say otherwise:
+
+        auto docs = new TextTag().underlined(Underline.single).linking("https://example.org/docs");
+        auto bold = new TextTag().weight(true);
+        label.setStyledText("Read the docs first", [TagSpan(9, 13, docs), TagSpan(14, 19, bold)]);
 */
 @DefaultProperty("text")
 class Label : Widget
@@ -67,7 +77,28 @@ public:
     }
 
     /// What it says. Setting it re-shapes and re-measures.
-    mixin(declareProperty!(string, "text", "null", q{ reshape(); }));
+    mixin(declareProperty!(string, "text", "null", q{ if (!_styling) _spans = null; reshape(); }));
+
+    /*
+        Shows `text` with `spans` of it styled: byte ranges of it, each with a tag that says how.
+        Setting the text on its own after takes the styling away, as it would no longer fit.
+    */
+    final void setStyledText(string text, const(TagSpan)[] spans)
+    {
+        _styling = true;
+        scope (exit) _styling = false;
+        _spans = spans;
+        if (text == _text)
+            reshape();
+        else
+            setText(text);
+    }
+
+    /// How its text's styled: see setStyledText.
+    final const(TagSpan)[] spans() const nothrow @nogc { return _spans; }
+
+    /// Hears about a link in its text as it's clicked, before it's opened; consume the event not to open it.
+    final void setOnLinkClicked(LinkHandler handler) nothrow @nogc { _onLinkClicked = handler; }
 
     /// What it's drawn with, e.g. `font("Noto Serif", 24)` or a Font opened from the app's own file.
     mixin(declareStyleableProperty!(Font, "font", "font, font-family, font-size, font-weight, font-style",
@@ -111,6 +142,13 @@ public:
     */
     mixin(declareProperty!(bool, "menuOnlyForSelection", "false"));
 
+    /// The colour of links in its styled text, where their tags don't give one, as a LiteWebView's.
+    mixin(declareStyleableProperty!(Colour, "linkFill", "link-colour", "Colour(2, 132, 199)", q{ invalidate(); }));
+
+    /// What monospaced parts of its styled text are on, where their tags don't say: inline code's
+    /// tint, as a chat or a page of docs has it. Clear for nothing.
+    mixin(declareStyleableProperty!(Colour, "codeFill", "code-background", "Colour(0, 0, 0, 0)", q{ invalidate(); }));
+
     /// The colour behind selected text. JavaFX's selection-colour, as a text field's.
     mixin(declareStyleableProperty!(Colour, "highlightFill", "selection-colour", "Colour(0, 0, 0, 0)", q{ invalidate(); }));
 
@@ -144,24 +182,29 @@ protected:
 
     override void mounted() nothrow
     {
+        _fills = addPaint(tvg_scene_new()); // under the selection: what styling fills
         _selectionPaint = addPaint(); // under the text
         _image.create();
         addPaint(_image.paint);
+        _strokes = addPaint(tvg_scene_new()); // over it: underlines and strike-throughs
     }
 
     override void unmounted()
     {
         _image.release(); // its paint went with the widget's
-        _selectionPaint = null;
+        _selectionPaint = _fills = _strokes = null;
         _selecting = false;
+        _pressedLink = null;
     }
 
     override void handleMouse(ref MouseEvent event)
     {
-        if (!_selectable)
-            return;
         const x = event.x - YGNodeLayoutGetPadding(node, YGEdgeLeft);
         const y = event.y - YGNodeLayoutGetPadding(node, YGEdgeTop);
+        if (_spans.length)
+            followLinks(event, x, y);
+        if (!_selectable)
+            return;
         // Not consumed: what it's in hears the press too, as a row that selects
         switch (event.type)
         {
@@ -296,6 +339,11 @@ protected:
         // What's selected is over the selection's colour, for subpixel text (see Widget.behind)
         const selecting = _selectable && _anchor != _caret && (focused || (_menu && _menu.showing));
         const selected = behind.covered(_highlightFill);
+        if (_fills)
+        {
+            tvg_scene_remove(_fills, null);
+            tvg_scene_remove(_strokes, null);
+        }
         float top = y;
         foreach (ref whole; lines)
         {
@@ -313,7 +361,12 @@ protected:
                 left += w - shown;
             // A line's origin is its baseline, one ascender below its top
             const baseline = top + _paragraph.ascender;
-            if (selecting)
+            if (_spans.length)
+            {
+                decorate(line, left, top, baseline);
+                addStyledLine(line, left, baseline, selecting, selected);
+            }
+            else if (selecting)
                 _image.addLine(_paragraph, line, left, baseline, _textFill, selectionStart, selectionEnd, selected);
             else
                 _image.addLine(_paragraph, line, left, baseline, _textFill);
@@ -330,7 +383,7 @@ private:
     {
         if (!_font)
             _font = defaultFont(Theme.text_size); // none given, or a stylesheet's taken back
-        _paragraph = Paragraph(_font, _text);
+        _paragraph = Paragraph(_font, _text, _spans);
         _ellipsis = shapeText(_font, "…");    // shaped now, as paint() can't
         if (_anchor || _caret)
             place(0, 0); // what was selected is gone
@@ -405,7 +458,8 @@ private:
             }
             if (end < l.end)
                 end = l.end;
-            _lines ~= SelectLine(l.start, editableLine(_font, _text[l.start .. end]), left, i * pitch, breaks);
+            auto run = _spans.length ? _paragraph.shapeRange(l.start, end) : shapeText(_font, _text[l.start .. end]);
+            _lines ~= SelectLine(l.start, editableLine(run, _text[l.start .. end]), left, i * pitch, breaks);
         }
         invalidateAccessible();
         _linesWidth = w;
@@ -541,6 +595,180 @@ private:
                 tvg_shape_append_rect(_selectionPaint, ox + l.x + x0, top, x1 - x0, _paragraph.lineHeight, 0, 0, true);
         }
     }
+
+    /*
+        Styling. Each glyph's colour is the tag's on it that says one, and what's on a fill is drawn
+        as over that, for its subpixels; fills, underlines and strike-throughs are a shape each,
+        as a shape has one colour, in scenes under and over the text. Where tags overlap, the
+        higher priority wins, and among equals the later in the list.
+    */
+    void addStyledLine(ref const Paragraph.Line line, float left, float baseline, bool selecting,
+                       Behind selected) nothrow @nogc
+    {
+        const rest = _image.behind;
+        const from = selectionStart, to = selectionEnd;
+        _paragraph.eachGlyphAt(line, left, baseline, (ref const PositionedGlyph g, size_t at, float gx, float gy) nothrow @nogc {
+            Behind under = selecting && at >= from && at < to ? selected : rest;
+            const colour = inkAt(at);
+            const fill = fillAt(at);
+            if (fill.a && !(selecting && at >= from && at < to))
+                under = under.covered(fill);
+            _image.behind = under;
+            _image.addGlyph(g, gx, gy, colour);
+        });
+        _image.behind = rest;
+    }
+
+    // Fills under the spans of `line` that have them, and lines over those underlined or struck through
+    void decorate(ref const Paragraph.Line line, float left, float top, float baseline) nothrow @nogc
+    {
+        import std.algorithm : max, min;
+
+        const size = _paragraph.font ? _paragraph.font.size : Theme.text_size;
+        const thickness = max(1f, size / 15);
+        foreach (ref sp; _spans)
+        {
+            auto t = cast() sp.tag;
+            if (!t || sp.end <= line.start || sp.start >= line.end)
+                continue;
+            const fill = t.hasBackground ? t.background : t.monospace ? _codeFill : Colour(0, 0, 0, 0);
+            if (!fill.a && t.underline == Underline.none && !t.strikethrough)
+                continue;
+            float x0 = float.infinity, x1 = -float.infinity;
+            _paragraph.eachGlyphAt(line, left, baseline, (ref const PositionedGlyph g, size_t at, float gx, float gy) nothrow @nogc {
+                if (at < sp.start || at >= sp.end)
+                    return;
+                x0 = min(x0, gx);
+                x1 = max(x1, gx + g.advance);
+            });
+            if (!(x0 < x1))
+                continue;
+            if (fill.a)
+                box(_fills, fill, x0 - 2, top, x1 - x0 + 4, _paragraph.lineHeight, 3);
+            const ink = inkAt(sp.start >= line.start ? sp.start : line.start);
+            if (t.underline != Underline.none)
+                box(_strokes, t.underlineColour.a ? t.underlineColour : ink, x0, baseline + thickness * 1.5f, x1 - x0, thickness, 0);
+            if (t.strikethrough)
+                box(_strokes, ink, x0, baseline - _paragraph.ascender * 0.3f - thickness / 2, x1 - x0, thickness, 0);
+        }
+    }
+
+    // The colour of byte `at`: its tag's, a link's, or the label's
+    Colour inkAt(size_t at) nothrow @nogc
+    {
+        if (auto t = tagAt(at, (TextTag t) => t.hasForeground))
+            return t.foreground;
+        if (tagAt(at, (TextTag t) => t.link.length > 0))
+            return _linkFill;
+        return _textFill;
+    }
+
+    // What byte `at` is on: its tag's fill, code's, or nothing
+    Colour fillAt(size_t at) nothrow @nogc
+    {
+        if (auto t = tagAt(at, (TextTag t) => t.hasBackground))
+            return t.background;
+        if (tagAt(at, (TextTag t) => t.monospace))
+            return _codeFill;
+        return Colour(0, 0, 0, 0);
+    }
+
+    static void box(Tvg_Paint scene, Colour c, float x, float y, float w, float h, float r) nothrow @nogc
+    {
+        if (!scene)
+            return;
+        auto s = tvg_shape_new();
+        tvg_shape_append_rect(s, x, y, w, h, r, r, true);
+        tvg_shape_set_fill_color(s, c.tupleof);
+        tvg_scene_add(scene, s);
+    }
+
+    // The tag on byte `at` that `has` something, that wins: the highest priority, the later of equals
+    TextTag tagAt(size_t at, scope bool function(TextTag) nothrow @nogc has) nothrow @nogc
+    {
+        TextTag best;
+        foreach (ref sp; _spans)
+        {
+            auto t = cast() sp.tag;
+            if (t && at >= sp.start && at < sp.end && has(t) && (!best || t.priority >= best.priority))
+                best = t;
+        }
+        return best;
+    }
+
+    /*
+        Links: the pointing hand over one, and a click -- pressed and released on the same link,
+        without dragging out a selection -- opens it. Found from where the glyphs were painted,
+        so a label needn't be selectable for its links to work.
+    */
+    void followLinks(ref MouseEvent event, float x, float y)
+    {
+        switch (event.type)
+        {
+            case MouseEventType.moved:
+            case MouseEventType.entered:
+                setCursor(linkAt(x, y).length ? Cursor.hand : _selectable ? Cursor.text : Cursor.inherit);
+                break;
+            case MouseEventType.exited:
+                setCursor(_selectable ? Cursor.text : Cursor.inherit);
+                break;
+            case MouseEventType.pressed:
+                _pressedLink = event.button == MouseButton.primary ? linkAt(x, y) : null;
+                break;
+            case MouseEventType.released:
+                const link = _pressedLink;
+                _pressedLink = null;
+                if (link.length && event.button == MouseButton.primary && _anchor == _caret && linkAt(x, y) == link)
+                    follow(link);
+                break;
+            default:
+                break;
+        }
+    }
+
+    // The link at `x`, `y` from the text's top left, if there's one there
+    string linkAt(float x, float y) nothrow @nogc
+    {
+        const w = _paintedWidth == _paintedWidth ? _paintedWidth
+            : YGNodeLayoutGetWidth(node) - YGNodeLayoutGetPadding(node, YGEdgeLeft) - YGNodeLayoutGetPadding(node, YGEdgeRight);
+        const pitch = _paragraph.lineHeight + _lineSpacing;
+        if (y < 0 || x < 0 || !(pitch > 0))
+            return null;
+        const lines = _paragraph.lines(_wrapText ? w + 1 : float.infinity);
+        const row = cast(size_t) (y / pitch);
+        if (row >= lines.length)
+            return null;
+        float left = 0;
+        if (_textAlignment == TextAlignment.centre)
+            left = (w - lines[row].width) / 2;
+        else if (_textAlignment == TextAlignment.right)
+            left = w - lines[row].width;
+        string found;
+        _paragraph.eachGlyphAt(lines[row], left, 0, (ref const PositionedGlyph g, size_t at, float gx, float gy) nothrow @nogc {
+            if (x >= gx && x < gx + g.advance)
+                if (auto t = tagAt(at, (TextTag t) => t.link.length > 0))
+                    found = t.link;
+        });
+        return found;
+    }
+
+    void follow(string url)
+    {
+        import sdl.misc : SDL_OpenURL;
+        import std.string : toStringz;
+
+        auto event = LinkEvent(url, url);
+        if (_onLinkClicked)
+            _onLinkClicked(event);
+        if (!event.consumed)
+            SDL_OpenURL(url.toStringz);
+    }
+
+    const(TagSpan)[] _spans;
+    bool _styling;                  // setStyledText's setting the text, with its styling
+    LinkHandler _onLinkClicked;
+    string _pressedLink;            // the link a press went down on, to follow if it's released there
+    Tvg_Paint _fills, _strokes;     // styling's fills, under the text, and lines, over it
 
     Paragraph _paragraph;
     GlyphRun _ellipsis;             // "…", for the end of a line cut short

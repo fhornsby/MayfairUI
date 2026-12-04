@@ -153,9 +153,15 @@ struct EditableLine
 /// Shapes `text` with `font` and works out its caret stops and words.
 EditableLine editableLine(Font font, string text)
 {
+    return editableLine(shapeText(font, text), text);
+}
+
+/// The same, for text already shaped as `run`: in more than one font, as a styled label's is.
+EditableLine editableLine(GlyphRun run, string text)
+{
     EditableLine line;
     line.text = text;
-    line.run = shapeText(font, text);
+    line.run = run;
 
     // brks[i] says whether there's a break after byte i: a character boundary for one, a word
     // boundary for the other. Both init functions build shared tables and are safe to call again.
