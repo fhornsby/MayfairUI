@@ -1,0 +1,32 @@
+Give a paint's render data back when it's drawn by another renderer.
+
+A paint keeps what its renderer prepared for it (rd), and the renderer itself, referenced. Drawn by
+a second renderer, ThorVG only logged "paint's renderer has been changed!" and handed the first
+renderer's data to the second's prepare(). A shared SVG's shapes are such a paint: the loader gives
+its own tree to the first picture to ask, and when that picture's window closes, the tree goes back
+to the loader still holding the closed window's data -- and the next window to show the icon is
+given it, and crashes in WgRenderer::prepare(). In Athena, opening Settings or a popped-out chat a
+second time did this.
+
+Now the data goes back to the renderer that made it (still alive, as the paint holds it), that
+renderer's reference is let go, and the new renderer prepares the paint from nothing.
+
+--- a/src/renderer/tvgPaint.cpp
++++ b/src/renderer/tvgPaint.cpp
+@@ -205,7 +205,15 @@
+     cmpFlag = CompositionFlag::Invalid;  //must clear after the rendering
+ 
+     if (this->renderer != renderer) {
+-        if (this->renderer) TVGERR("RENDERER", "paint's renderer has been changed!");
++        /* What a renderer prepared is its own: another can't draw with it. A paint drawn in one
++           window's canvas and then another's (a shared SVG's shapes, say) gives it back to the
++           renderer that made it, which it still holds, and is prepared afresh by the new one. */
++        if (this->renderer) {
++            if (rd) this->renderer->dispose(rd);
++            rd = nullptr;
++            if (this->renderer->unref() == 0) delete(this->renderer);
++            renderFlag |= RenderUpdateFlag::All;
++        }
+         renderer->ref();
+         this->renderer = renderer;
+     }

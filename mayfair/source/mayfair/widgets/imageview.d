@@ -302,7 +302,15 @@ private void keepDecoding(Image image) nothrow
     auto keeper = tvg_picture_new();
     if (tvg_picture_load_data(keeper, image.dataPointer, image.dataLength, image.mimeType, image.resourcePath,
                               image.copyOnLoad) == TVG_RESULT_SUCCESS)
+    {
+        // A picture takes the decoding's shapes when it's first asked about, not as it loads, and
+        // the first to take them is given the decoding's own: so the keeper takes them now. Were a
+        // view to have them, a window's renderer would leave its data on them, and when that
+        // window closed, the next picture given them -- in a new window -- would be drawn with it.
+        float w = 0, h = 0;
+        tvg_picture_get_size(keeper, &w, &h);
         keptDecodings[image] = keeper;
+    }
     else
         tvg_paint_rel(keeper);
 }
