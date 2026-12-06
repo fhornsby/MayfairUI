@@ -1,6 +1,6 @@
 {
 	"name": "mayfairui",
-	"description": "Mayfair, a desktop UI toolkit. Depend on mayfairui:mayfair to fetch it from git, and on mayfairui:mayfair-media and mayfairui:mayfair-gstreamer for video, mayfairui:mayfair-pdf for PDFs, and mayfairui:mayfair-code for code editing",
+	"description": "Mayfair, a desktop UI toolkit. Depend on mayfairui:mayfair to fetch it from git, and on mayfairui:mayfair-media and mayfairui:mayfair-gstreamer for video, mayfairui:mayfair-pdf for PDFs, mayfairui:mayfair-code for code editing, and mayfairui:mayfair-terminal for a terminal",
 	"license": "MIT",
 	"targetType": "none",
 	"subPackages": [
@@ -8,6 +8,7 @@
 		"mayfair-media",
 		"mayfair-gstreamer",
 		"mayfair-pdf",
-		"mayfair-code"
+		"mayfair-code",
+		"mayfair-terminal"
 	]
 }

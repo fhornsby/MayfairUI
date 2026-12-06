@@ -174,7 +174,7 @@ In packages of their own:
   among them, as it's edited. It connects the view to language servers (pyright, clangd, rust-analyzer, gopls,
   serve-d, texlab and others), which give errors underlined as you type, completions, hovers, and going
   to a definition. It has no libraries: the servers are separate programs, found on `PATH`.
-- **A terminal:** [`mayfair-terminal`](mayfair-terminal), on alacritty_terminal.
+- **A terminal:** [`mayfair-terminal`](mayfair-terminal), on alacritty_terminal: depend on `mayfairui:mayfair-terminal`.
 
 ## Platforms
 
