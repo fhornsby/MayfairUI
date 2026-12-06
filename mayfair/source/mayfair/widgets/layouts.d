@@ -35,6 +35,9 @@ enum Pos
     Either way a child keeps to its max, as in JavaFX, so a control -- whose max is its preferred
     size -- neither stretches nor grows, and sits where `alignment` puts it; a container does both.
     See Widget.maxWidth.
+
+    With `wrap`, what doesn't fit goes onto another line below, `spacing` apart, as JavaFX's
+    FlowPane does: a card's buttons, in a column that's been made narrow.
 */
 class Row : Widget
 {
@@ -54,6 +57,12 @@ public:
     /// Whether children stretch to the row's height, as far as their max allows. On by default, as
     /// in JavaFX.
     mixin(declareStyleableProperty!(bool, "fillHeight", "fill-height", "true", q{ arrange(); }));
+
+    /// Whether children that don't fit go onto another line, rather than being squeezed or
+    /// overflowing. Off by default.
+    mixin(declareStyleableProperty!(bool, "wrap", "wrap", "false", q{
+        YGNodeStyleSetFlexWrap(node, _wrap ? YGWrapWrap : YGWrapNoWrap);
+    }));
 
 protected:
     override void placeChild(Widget child) nothrow @nogc
@@ -443,6 +452,25 @@ private:
         Pos alignment;
     }
     Own[] _own; // the children put somewhere of their own
+}
+
+unittest
+{
+    // What doesn't fit goes onto the next line
+    auto row = new Row().spacing(10);
+    row.setWrap(true);
+    Widget[] boxes;
+    foreach (i; 0 .. 3)
+    {
+        auto b = new Widget;
+        b.setPrefWidth(100);
+        b.setPrefHeight(20);
+        boxes ~= b;
+        row.add(b);
+    }
+    YGNodeCalculateLayout(row.node, 250, float.nan, YGDirectionLTR);
+    assert(YGNodeLayoutGetTop(boxes[1].node) == 0);
+    assert(YGNodeLayoutGetTop(boxes[2].node) == 30 && YGNodeLayoutGetLeft(boxes[2].node) == 0);
 }
 
 unittest
