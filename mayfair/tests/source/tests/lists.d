@@ -421,6 +421,17 @@ void treeViews()
             d.check(tree.isSelected(letter) && tree.rowOf(letter) >= 0, "and it's selected");
             d.check(cellOf(letter) !is null, "and in view");
         });
+
+        // Emptied, with rows showing that had icons: none of them shown again for what's gone
+        d.ui({ tree.setRoot(null); });
+        d.settle();
+        d.ui({
+            d.expect(tree.rowCount, 0, "a tree with no root has no rows");
+            d.check(cellOf(readme) is null, "and shows none");
+        });
+        d.ui({ tree.setRoot(home); });
+        d.settle();
+        d.ui({ d.check(cellOf(readme) !is null, "given one again, it shows it"); });
     });
 }
 

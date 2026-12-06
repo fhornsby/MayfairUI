@@ -515,15 +515,12 @@ private:
                 walk(c, 0);
 
         int[TreeItem!T] rowOf;
-        const hadIcons = _anyIcons;
         _anyIcons = false;
         foreach (i, item; _rows)
         {
             rowOf[item] = cast(int) i;
             _anyIcons = _anyIcons || item.icon.length > 0;
         }
-        if (_anyIcons != hadIcons)
-            _flow.refresh(true);
         auto moved = new int[was.length];
         foreach (row, item; was)
         {
@@ -533,7 +530,7 @@ private:
         _rowOf = rowOf;
         _selection.reorder(moved, _rows.length);
         _empty.setVisible(!_rows.length);
-        _flow.setCount(_rows.length);
+        _flow.setCount(_rows.length); // binds the rows again, with or without icons as they are now
         selectionUpdated();
         invalidateAccessible();
     }
