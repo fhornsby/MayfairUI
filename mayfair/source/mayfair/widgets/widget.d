@@ -749,10 +749,18 @@ public:
         line of text is hundreds of Bezier segments decomposed out of FreeType, and any repaint
         anywhere in the window comes through here. The walk still has to continue into the children,
         because a parent can keep its own rectangle while a child moves inside it.
+
+        Nor is one painted that's out of view in a layer clipChildren() made -- scrolled well
+        past, in a long list or a long conversation -- however it's moved or changed: it's hidden
+        instead, and painted once it comes near the view again, as scrolling brings it (`view` is
+        what can be seen of the layer it's in, in the window, and unbounded outside any such
+        layer). Otherwise everything in a scroll pane would be drawn again every frame that it
+        moved as a whole -- a sidebar sliding away beside it, or the window being resized -- seen
+        or not, and the more there was in it, the slower that would be.
     */
     final void paintTree(float px, float py, float sx = 0, float sy = 0,
                          float parentOpacity = 1, ref const Tvg_Matrix parentMatrix = identity,
-                         Behind base = Behind.init) nothrow @nogc
+                         Behind base = Behind.init, ref const float[4] view = unbounded) nothrow @nogc
     {
         const w = YGNodeLayoutGetWidth(node);
         const h = YGNodeLayoutGetHeight(node);
@@ -770,6 +778,45 @@ public:
             const own = Tvg_Matrix(_scaleX, 0, cx * (1 - _scaleX), 0, _scaleY, cy * (1 - _scaleY), 0, 0, 1);
             matrix = multiply(parentMatrix, own);
         }
+        const seen = Rect(x - sx, y - sy, w, h);
+
+        // Out of view, and not about to come into it: drawn clear as it is, till it's near enough
+        // to be seen. Painted then if it's moved or changed meanwhile, since `drawn` stays where
+        // it was. Its children are looked at all the same, as one can be where its parent isn't.
+        // Clear rather than hidden, as ThorVG only redraws where a paint was hidden or shown if it's
+        // drawn it before; each paint's own opacity is put back as it was.
+        if (farFrom(seen, view, matrix) && ownPaintCount() <= culledOpacity.length)
+        {
+            if (!culled)
+            {
+                culled = true;
+                culledCount = ownPaintCount();
+                size_t i;
+                forEachOwnPaint((Tvg_Paint p) nothrow @nogc {
+                    tvg_paint_get_opacity(p, &culledOpacity[i++]);
+                    tvg_paint_set_opacity(p, 0);
+                });
+            }
+            if ((x != culledAt.x || y != culledAt.y || w != culledAt.w || h != culledAt.h)
+                && (x != drawn.x || y != drawn.y || w != drawn.w || h != drawn.h))
+                invalidateAccessible(); // its bounds, as a screen reader asks for them
+            culledAt = Rect(x, y, w, h);
+            painted = seen;
+            paintChildren(x, y, sx, sy, opacity, matrix, base, view, seen);
+            return;
+        }
+        if (culled)
+        {
+            culled = false;
+            if (ownPaintCount() == culledCount)
+            {
+                size_t i;
+                forEachOwnPaint((Tvg_Paint p) nothrow @nogc { tvg_paint_set_opacity(p, culledOpacity[i++]); });
+            }
+            else
+                appliedOpacity = float.nan; // its paints changed meanwhile: set afresh, and painted
+        }
+
         if (opacity != appliedOpacity || matrix != appliedMatrix)
         {
             appliedOpacity = opacity;
@@ -783,7 +830,6 @@ public:
 
         // What's behind what it holds, for text drawn over it (see behind()): a widget that asked
         // is drawn again when that changes, as a hovered row's background does under its label
-        const seen = Rect(x - sx, y - sy, w, h);
         if (readBehind && behindAt(seen, base) != paintedBehind)
             repaint = true;
 
@@ -811,11 +857,39 @@ public:
             drawn = Rect(x, y, w, h);
             repaint = false;
         }
-        painted = Rect(x - sx, y - sy, w, h);
-
-        foreach (child; _children)
-            child.paintTree(x, y, sx + _childOffsetX, sy + _childOffsetY, opacity, matrix, base);
+        painted = seen;
+        paintChildren(x, y, sx, sy, opacity, matrix, base, view, seen);
     }
+
+    // The children, in view of what this widget lets be seen of them: inside its padding, if it
+    // clips them, as well as whatever its own view is
+    private void paintChildren(float x, float y, float sx, float sy, float opacity, ref const Tvg_Matrix matrix,
+                               Behind base, ref const float[4] view, Rect seen) nothrow @nogc
+    {
+        float[4] inner = view;
+        if (_childClip)
+        {
+            const r = insidePadding(seen);
+            inner = [view[0] > r.x ? view[0] : r.x, view[1] > r.y ? view[1] : r.y,
+                     view[2] < r.x + r.w ? view[2] : r.x + r.w, view[3] < r.y + r.h ? view[3] : r.y + r.h];
+        }
+        foreach (child; _children)
+            child.paintTree(x, y, sx + _childOffsetX, sy + _childOffsetY, opacity, matrix, base, inner);
+    }
+
+    // Whether `seen`, where a widget is in the window, is too far from `view` to be drawn: further
+    // than half the view's size beyond it, which is painted ahead, so that scrolling a little
+    // brings in what's already drawn. Never when it's scaled, as the scale moves what's drawn.
+    static bool farFrom(Rect seen, ref const float[4] view, ref const Tvg_Matrix matrix) nothrow @nogc
+    {
+        if (view[0] == -float.infinity || matrix != identity || seen.x != seen.x)
+            return false;
+        const ahead = (view[3] - view[1]) / 2, beside = (view[2] - view[0]) / 2;
+        return seen.y >= view[3] + ahead || seen.y + seen.h <= view[1] - ahead
+            || seen.x >= view[2] + beside || seen.x + seen.w <= view[0] - beside;
+    }
+
+    static immutable float[4] unbounded = [-float.infinity, -float.infinity, float.infinity, float.infinity];
 
     /*
         What's drawn behind this widget's content, as far as it's one solid colour: each layer of
@@ -1493,6 +1567,10 @@ private:
 
     Widget[] _children;
     Rect drawn;        // the rectangle this widget was last painted at, in its layer
+    bool culled;               // drawn clear for being out of view (see paintTree())...
+    ubyte[16] culledOpacity;   // ...and its own paints' opacities then, to put back...
+    size_t culledCount;        // ...as long as it still has as many
+    Rect culledAt;        // where it was, last it was found out of view
     Behind _behind;        // what's behind its content as it's painted: see behind()
     Behind paintedBehind;  // what was, when it was last painted, if it asked
     bool readBehind;       // whether its last paint() asked
@@ -1592,6 +1670,14 @@ private:
     }
 
     static float clamp01(float v) nothrow @nogc { return v < 0 ? 0 : v > 1 ? 1 : v; }
+
+    // How many paints are its own, as forEachOwnPaint goes through them
+    size_t ownPaintCount() nothrow @nogc
+    {
+        size_t n;
+        forEachOwnPaint((Tvg_Paint) nothrow @nogc { n++; });
+        return n;
+    }
 
     // Every paint that's this widget's own: its region, its shape, and any it added -- not the
     // layer its children are in, if it made one, as they see to their own
@@ -1781,6 +1867,7 @@ private:
         regionPaints = null;
         appliedOpacity = 1;
         appliedMatrix = identity;
+        culled = false;
         stopTransitions(this);
         styled = false; // styled afresh, with nothing to transition from, if it comes back
         _childLayer = _childClip = _childClipHolder = null;
