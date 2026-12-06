@@ -161,6 +161,16 @@ public:
         return adopt(child);
     }
 
+    /// Adds `child` below this widget at `index` among its children (the end, if it's past it),
+    /// taking it from wherever it was first: JavaFX's `getChildren().add(index, child)`. Returns this.
+    final Widget insert(size_t index, Widget child)
+    {
+        if (!takesChildren)
+            throw new Exception(typeid(this).name ~ " doesn't take children with insert(): "
+                                ~ "what it holds is its own, or set through a property of its own, like a ScrollPane's content");
+        return adopt(child, index);
+    }
+
     /*
         Adds `child` below this widget at `index` (the end, if it's past it), whether or not add()
         would: for a widget adding its own parts, as a button does its label. Returns this.
@@ -1844,7 +1854,7 @@ private:
                                                      YGEdgeRight, &YGNodeLayoutGetWidth);
     }
 
-    float layoutY() nothrow @nogc
+    package(mayfair) float layoutY() nothrow @nogc
     {
         return cellY + YGNodeLayoutGetTop(node) + shortfall(_acrossY, YGNodeLayoutGetHeight(node), YGEdgeTop,
                                                     YGEdgeBottom, &YGNodeLayoutGetHeight);
@@ -2050,6 +2060,19 @@ package(mayfair) size_t freeRetiredNodes() nothrow @nogc
         freed++;
     }
     return freed;
+}
+
+unittest
+{
+    // insert() puts a child where it's told, in the Yoga tree too
+    auto parent = new Widget;
+    auto a = new Widget, b = new Widget, c = new Widget;
+    parent.add(a).add(c).insert(1, b);
+    assert(parent.children == [a, b, c]);
+    assert(YGNodeGetChild(parent.node, 1) is b.node);
+    auto first = new Widget;
+    parent.insert(0, first).insert(99, new Widget);
+    assert(parent.children[0] is first && parent.children.length == 5);
 }
 
 unittest

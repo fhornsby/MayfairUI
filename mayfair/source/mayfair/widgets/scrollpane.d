@@ -103,6 +103,19 @@ public:
         setVvalue(_max[1] > 0 ? clamp01(y / _max[1]) : 0);
     }
 
+    /*
+        Keeps `w`, somewhere in the content, where it is in the view through the next layout,
+        however much is added or taken away above it: for a list that grows at the top as it's read,
+        as a chat's earlier messages are made only once they're scrolled up to. Scrolling's
+        fractions would otherwise keep the same share of the content above the view, and what's
+        being read would jump. A scroll on its way carries on from where it's moved to.
+    */
+    final void holdInView(Widget w) nothrow @nogc
+    {
+        _hold = w;
+        _holdTop = topIn(w);
+    }
+
     /// What it shows and scrolls.
     mixin(declareProperty!(Widget, "content", "null", q{ _view.show(_content); }));
 
@@ -169,6 +182,18 @@ protected:
         const view = viewport(x, y, w, h);
         const maxX = snap(max0(extent(Axis.horizontal) - view.width));
         const maxY = snap(max0(extent(Axis.vertical) - view.height));
+        if (_hold)
+        {
+            // As far down as before, and as far again as what's held has moved
+            const moved = topIn(_hold) - _holdTop;
+            _hold = null;
+            if (moved == moved && moved != 0)
+            {
+                const now = clamp01(_vvalue) * _max[1] + moved;
+                _vvalue = maxY > 0 ? clamp01(now / maxY) : 0;
+                _target[1] = clampTo(_target[1] + moved, maxY);
+            }
+        }
         const offX = snap(clamp01(_hvalue) * maxX);
         const offY = snap(clamp01(_vvalue) * maxY);
         if (maxX != _max[0] || maxY != _max[1] || offX != _offset[0] || offY != _offset[1]
@@ -351,6 +376,8 @@ private:
     Tvg_Paint[2] _bars;
     // As of the last layout, in points: how far it can scroll, how far it has, and the view's size
     float[2] _max = [0, 0], _offset = [0, 0], _view_ = [0, 0];
+    Widget _hold;   // what holdInView() keeps where it is, through the next layout
+    float _holdTop; // and how far down the content it was, as of the last
 
     Transition _show, _widen; // the bars fading in and out, and the one under the pointer widening
     Timeline _linger;         // how long they stay after the last thing happened
@@ -541,6 +568,19 @@ private:
     static float clampTo(float v, float max) nothrow @nogc
     {
         return v < 0 ? 0 : v > max ? max : v;
+    }
+
+    // How far down the content `w` is, as last laid out: NaN if it isn't in it
+    float topIn(Widget w) nothrow @nogc
+    {
+        float top = 0;
+        for (auto at = w; at; at = at.parent)
+        {
+            if (at is _content)
+                return top;
+            top += at.layoutY();
+        }
+        return float.nan;
     }
 
     void scrolled() nothrow @nogc
