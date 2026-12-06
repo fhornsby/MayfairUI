@@ -353,21 +353,69 @@ private extern(C) YGSize measureCustomLayout(YGNodeConstRef node, float width, Y
         new Stack().add(photo).add(new Label("Caption"))   // the caption over the photo
 
     What doesn't fill it -- a control, which keeps to its preferred size -- sits where `alignment`
-    says: in the middle, unless told otherwise. What it's for: a badge over an icon, a spinner over
-    a page while it loads, a picture behind what's written on it.
+    says: in the middle, unless told otherwise. One child can be put somewhere else of its own,
+    as JavaFX's StackPane.setAlignment(child, pos) puts it: buttons in both top corners, over a page.
+
+        stack.add(page);
+        stack.add(back, Pos.topLeft).add(close, Pos.topRight);
+
+        <Stack>
+            <ScrollPane/>
+            <Button text="Back" Stack.alignment="topLeft"/>
+        </Stack>
+
+    What it's for: a badge over an icon, a spinner over a page while it loads, a picture behind
+    what's written on it.
 */
 class Stack : CustomLayout
 {
 public:
     this() nothrow @nogc {}
 
-    /// Where children that don't fill it sit.
+    /// Where children that don't fill it sit, but for those put somewhere of their own.
     mixin(declareStyleableProperty!(Pos, "alignment", "alignment", "Pos.centre", q{ relayout(); }));
+
+    alias add = Widget.add;
+
+    /// Adds `child` at the end, sitting at `alignment` rather than where the others do.
+    final Stack add(Widget child, Pos alignment)
+    {
+        Widget.add(child);
+        setChildAlignment(child, alignment);
+        return this;
+    }
+
+    /// Puts `child`, one of its own, at `alignment` rather than where the others sit.
+    final void setChildAlignment(Widget child, Pos alignment)
+    {
+        foreach (ref o; _own)
+            if (o.child is child)
+            {
+                o.alignment = alignment;
+                return placeChild(child);
+            }
+        _own ~= Own(child, alignment);
+        placeChild(child);
+    }
 
 protected:
     override void placeChild(Widget child) nothrow @nogc
     {
-        setCell(child, true, true, _alignment);
+        auto at = _alignment;
+        foreach (ref o; _own)
+            if (o.child is child)
+                at = o.alignment;
+        setCell(child, true, true, at);
+    }
+
+    override void childRemoved(Widget child)
+    {
+        foreach (i, ref o; _own)
+            if (o.child is child)
+            {
+                _own = _own[0 .. i] ~ _own[i + 1 .. $];
+                break;
+            }
     }
 
     override void measureContent(float width, float height, out float w, out float h) nothrow @nogc
@@ -387,6 +435,25 @@ protected:
         foreach (child; children)
             layoutCell(child, 0, 0, width, height);
     }
+
+private:
+    struct Own
+    {
+        Widget child;
+        Pos alignment;
+    }
+    Own[] _own; // the children put somewhere of their own
+}
+
+unittest
+{
+    auto stack = new Stack();
+    auto a = new Widget, b = new Widget;
+    stack.add(a);
+    stack.add(b, Pos.topLeft);
+    assert(stack.children == [a, b]);
+    stack.remove(b);
+    assert(!stack._own.length, "forgotten once it's gone");
 }
 
 /*
