@@ -402,6 +402,13 @@ public:
         tileCount = count;
         if (!shown)
             show(true);
+        // ThorVG has its own copy of every tile, so the bitmap they were cut from is no more use
+        // till the text's drawn again, which starts from nothing. Kept, every block of text on the
+        // screen and scrolled past would be held twice over: a long conversation's, hundreds of MB.
+        free(pixels);
+        free(tile);
+        pixels = tile = null;
+        pixelCapacity = tileCapacity = 0;
     }
 
 private:

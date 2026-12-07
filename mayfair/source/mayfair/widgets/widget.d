@@ -776,7 +776,11 @@ public:
         const h = YGNodeLayoutGetHeight(node);
         const x = px + layoutX();
         const y = py + layoutY();
-        laidOut(x, y, w, h);
+        // Not given a size -- it's never been laid out, being in a pane put away, say -- it's no
+        // size to fit to. Told it was, NaN, which equals nothing, not even the NaN it was told
+        // last time, would have it ask to be painted again each time it was painted, for ever.
+        if (w == w && h == h)
+            laidOut(x, y, w, h);
 
         // Opacity and scale are the parent's times its own, for every paint of this widget's. Set
         // only when they change, and before paint(), which can then set its own opacities on top.
@@ -1116,7 +1120,7 @@ protected:
 
     /*
         Called on every paint pass, after layout and before paint(), with where the layout put this
-        widget. For a widget whose drawing depends on more than its own rectangle -- a scroll pane's
+        widget, once it's been put somewhere: not for one that's never been laid out. For a widget whose drawing depends on more than its own rectangle -- a scroll pane's
         bars, on how big its content came out -- which can call invalidate() here to be painted.
     */
     void laidOut(float x, float y, float w, float h) nothrow @nogc {}

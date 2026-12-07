@@ -289,3 +289,41 @@ void momentum()
         d.check(abs(still - spun) < 0.5f, format!"and no further once it's stopped: %s, then %s"(spun, still));
     });
 }
+
+/// A scroll pane put away, in a window that's otherwise still: it isn't drawn again and again for
+/// nothing. One that's never been laid out has no size -- NaN, to Yoga -- which is never equal to
+/// the size it had, and asking to be painted for that each time it was painted kept the window
+/// drawing as fast as it could, forever.
+void hiddenAndStill()
+{
+    PaintPasses passes;
+    run("scroll pane: hidden, and still", {
+        passes = new PaintPasses();
+        // As a sidebar put away has one: in a split pane, which lays out only the panes shown
+        auto pane = new ScrollPane(new Label("Out of sight"));
+        auto side = new Column();
+        side.add(pane);
+        side.setVisible(false);
+        auto split = new SplitPane().prefSize(400, 200);
+        split.add(new Column().add(passes)).add(side);
+        return cast(Widget) new Column().padding(20).add(split);
+    }, (Driver d) {
+        d.settle();
+        int before, after;
+        d.ui({ before = passes.count; });
+        Thread.sleep(400.msecs);
+        d.ui({ after = passes.count; });
+        d.check(after - before <= 2, format!"painted %s times in 400 ms of doing nothing"(after - before));
+    });
+}
+
+// Counts the paint passes: laidOut() is called on each, for every widget that's shown
+private final class PaintPasses : Widget
+{
+    int count;
+
+    this() { setPrefWidth(10); setPrefHeight(10); }
+
+protected:
+    override void laidOut(float x, float y, float w, float h) nothrow @nogc { count++; }
+}
