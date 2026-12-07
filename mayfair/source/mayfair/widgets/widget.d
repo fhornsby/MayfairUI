@@ -15,6 +15,7 @@ import mayfair.clipboard : ClipboardContent;
 import mayfair.widgets.region;
 import mayfair.widgets.styling;
 import mayfair.text.raster : Behind;
+import mayfair.trace : tracing, trace;
 
 /// Space around the four sides of something, in points: padding inside a widget, or a margin
 /// outside it. JavaFX's Insets, in the same order: top, right, bottom, left.
@@ -777,8 +778,8 @@ public:
         const x = px + layoutX();
         const y = py + layoutY();
         // Not given a size -- it's never been laid out, being in a pane put away, say -- it's no
-        // size to fit to. Told it was, NaN, which equals nothing, not even the NaN it was told
-        // last time, would have it ask to be painted again each time it was painted, for ever.
+        // size to fit to. Its size is NaN then, which equals nothing, not even the NaN it was last
+        // time: told it, it'd be told again on every pass, and ask to be painted each time.
         if (w == w && h == h)
             laidOut(x, y, w, h);
 
@@ -848,9 +849,13 @@ public:
             repaint = true;
 
         // drawn.x starts as NaN, which compares unequal to anything, so the first pass always paints
-        const moved = x != drawn.x || y != drawn.y || w != drawn.w || h != drawn.h;
+        // A size of NaN -- not laid out, as above -- is the same size as the NaN it was drawn at
+        // last time: compared as numbers, it'd have moved, and be drawn again on every pass.
+        const moved = !drawnYet || !same(x, drawn.x) || !same(y, drawn.y) || !same(w, drawn.w) || !same(h, drawn.h);
         if (repaint || moved)
         {
+            if (tracing())
+                notePaint(this, Rect(x, y, w, h), !repaint);
             paintRegion(x, y, w, h);
             tvg_shape_reset(shape);
             behindSeen = seen;
@@ -869,6 +874,7 @@ public:
                 }
             }
             drawn = Rect(x, y, w, h);
+            drawnYet = true;
             repaint = false;
         }
         painted = seen;
@@ -1581,6 +1587,7 @@ private:
 
     Widget[] _children;
     Rect drawn;        // the rectangle this widget was last painted at, in its layer
+    bool drawnYet;     // and whether it has been, since it was last put in a scene
     bool culled;               // drawn clear for being out of view (see paintTree())...
     ubyte[16] culledOpacity;   // ...and its own paints' opacities then, to put back...
     size_t culledCount;        // ...as long as it still has as many
@@ -1889,6 +1896,7 @@ private:
         shape = null;
         scene = null;
         layer = null;
+        drawnYet = false;
         painted = drawn = Rect.init; // NaN again: nothing to hit, and painted in full if it comes back
         _setHover(false);
         _setDraggedOver(false);
@@ -2098,4 +2106,56 @@ unittest
     GC.collect();
     // The collector is conservative, so a stray word can keep the odd one alive; most must go
     assert(freeRetiredNodes() > 100);
+}
+
+/*
+    For the trace: the first few widgets drawn again in a frame, and how many were, which
+    tracePaints() writes out after the frame's line. What a frame nobody asked for was spent
+    on -- a widget that keeps asking to be painted -- is there by name.
+*/
+// Equal, or both NaN
+private bool same(float a, float b) nothrow @nogc pure
+{
+    return a == b || (a != a && b != b);
+}
+
+private struct PaintsNoted
+{
+    int count;
+    Widget[4] widgets;
+    Widget.Rect[4] rects;
+    bool[4] moved; // drawn again only for having moved or changed size, not having asked
+}
+private __gshared PaintsNoted paintsNoted;
+
+private void notePaint(Widget w, Widget.Rect r, bool moved) nothrow @nogc
+{
+    if (paintsNoted.count < paintsNoted.widgets.length)
+    {
+        paintsNoted.widgets[paintsNoted.count] = w;
+        paintsNoted.rects[paintsNoted.count] = r;
+        paintsNoted.moved[paintsNoted.count] = moved;
+    }
+    paintsNoted.count++;
+}
+
+/// Writes out which widgets the frame just traced drew again, and forgets them.
+package(mayfair) void tracePaints() nothrow @nogc
+{
+    if (!paintsNoted.count)
+        return;
+    trace("paint %d widgets drawn again", paintsNoted.count);
+    foreach (i; 0 .. paintsNoted.count < paintsNoted.widgets.length ? paintsNoted.count : paintsNoted.widgets.length)
+    {
+        auto w = paintsNoted.widgets[i];
+        const name = typeid(w).name;
+        const parent = w.parent ? typeid(w.parent).name : "";
+        const id = w.id;
+        const r = paintsNoted.rects[i];
+        trace("paint   %.*s%s%.*s in %.*s, %.0fx%.0f at %.0f,%.0f, %s", cast(int) name.length, name.ptr,
+              id.length ? "#".ptr : "".ptr, cast(int) id.length, id.ptr, cast(int) parent.length, parent.ptr,
+              r.w, r.h, r.x, r.y, paintsNoted.moved[i] ? "moved".ptr : "asked".ptr);
+        paintsNoted.widgets[i] = null;
+    }
+    paintsNoted.count = 0;
 }

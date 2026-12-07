@@ -11,7 +11,9 @@ import sdl.timer : SDL_GetTicksNS;
 
         MAYFAIR_TRACE=trace.txt dub run
 
-    Every line starts with the time in milliseconds since tracing started. All of this is @nogc nothrow,
+    Every line starts with the time in milliseconds since tracing started. After a frame's line, "paint"
+    lines say how many widgets it drew again, and name the first few, with where they are and whether
+    they asked or had moved: what to look at when frames come with nothing happening. All of this is @nogc nothrow,
     so it can be used from the frame phases and SDL callbacks.
 */
 

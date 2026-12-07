@@ -541,6 +541,7 @@ void render() nothrow @nogc {
               SDL_GetWindowID(w.sdl));
         collectionsTraced = collections;
         collectionsBetweenTraced = collectionsBetween;
+        tracePaints();
     }
 }
 

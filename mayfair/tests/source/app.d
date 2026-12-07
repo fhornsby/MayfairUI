@@ -47,6 +47,7 @@ void main(string[] args)
     tests.scrolling.bars();
     tests.scrolling.momentum();
     tests.scrolling.hiddenAndStill();
+    tests.scrolling.hiddenNotDrawnAgain();
     tests.splitpane.splitPane();
     tests.actions.actions();
     tests.styling.cascade();

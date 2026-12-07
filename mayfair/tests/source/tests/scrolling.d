@@ -317,6 +317,49 @@ void hiddenAndStill()
     });
 }
 
+/*
+    A widget in a pane put away isn't drawn again each time something else is: with no size, NaN, it
+    was taken to have moved on every pass, which a caret blinking elsewhere made 60 widgets' worth
+    of drawing, twice a second.
+*/
+void hiddenNotDrawnAgain()
+{
+    Draws hidden;
+    Label shown;
+    run("hidden pane: not drawn again with what's shown", {
+        hidden = new Draws();
+        shown = new Label("Shown");
+        auto side = new Column();
+        side.add(hidden);
+        side.setVisible(false);
+        auto split = new SplitPane().prefSize(400, 200);
+        split.add(new Column().add(shown)).add(side);
+        return cast(Widget) new Column().padding(20).add(split);
+    }, (Driver d) {
+        d.settle();
+        int before, after;
+        d.ui({ before = hidden.count; });
+        foreach (i; 0 .. 5)
+        {
+            d.ui({ shown.setText(i % 2 ? "Shown" : "Shown again"); });
+            d.settle();
+        }
+        d.ui({ after = hidden.count; });
+        d.check(after == before, format!"drawn %s times more, as five changes to what's beside it were"(after - before));
+    });
+}
+
+// Counts the times it's drawn
+private final class Draws : Widget
+{
+    int count;
+
+    this() { setPrefWidth(10); setPrefHeight(10); }
+
+protected:
+    override void paint(float x, float y, float w, float h) nothrow @nogc { count++; }
+}
+
 // Counts the paint passes: laidOut() is called on each, for every widget that's shown
 private final class PaintPasses : Widget
 {
