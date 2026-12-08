@@ -752,6 +752,13 @@ public:
             return;
         }
         scope(exit) SDL_Quit();
+        // The desktop going light or dark, heard while the loop waits (see mayfair.windowing.themewatch)
+        import mayfair.windowing.themewatch : watchesTheme;
+        static if (watchesTheme) {
+            import mayfair.windowing.themewatch : startThemeWatch, stopThemeWatch;
+            startThemeWatch();
+            scope(exit) stopThemeWatch(); // before SDL_Quit, so it posts nothing after
+        }
         traceOpen();
         scope(exit) traceClose();
         // The desktop SDL chose, now it has: the windows go by that, not the guess

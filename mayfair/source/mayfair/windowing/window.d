@@ -1149,14 +1149,29 @@ package(mayfair):
     the portal once, as it starts, and gives up after 300 ms -- which GNOME's portal can take, being
     started as it's first asked -- and then says nothing until it next changes: a dark desktop's
     app would start light. So where SDL can't say, the desktop's own store does (GNOME's
-    color-scheme: see mayfair.desktop). Light when neither says, as JavaFX's default is.
+    color-scheme: see mayfair.desktop). Light when neither says, as JavaFX's default is. And once
+    the portal's been heard to change it (mayfair.windowing.themewatch), what it said, which SDL
+    may not have read yet.
 */
 package(mayfair) ColourScheme systemColourScheme() nothrow {
+    import core.atomic : atomicLoad;
+    import mayfair.windowing.themewatch : heardScheme;
+    switch (atomicLoad(heardScheme)) {
+        case 1: return ColourScheme.dark;
+        case 2: return ColourScheme.light;
+        case 0: return storedColourScheme(); // no preference: the desktop's store may have one
+        default: break; // nothing heard yet: SDL read it as it started
+    }
     switch (SDL_GetSystemTheme()) {
         case SDL_SystemTheme.SDL_SYSTEM_THEME_DARK: return ColourScheme.dark;
         case SDL_SystemTheme.SDL_SYSTEM_THEME_LIGHT: return ColourScheme.light;
         default: break;
     }
+    return storedColourScheme();
+}
+
+// The desktop store's light or dark (GNOME's color-scheme), light when it has none
+private ColourScheme storedColourScheme() nothrow {
     import mayfair.desktop : ColourPreference, Desktop;
     try
         return Desktop.settings().colourScheme == ColourPreference.dark ? ColourScheme.dark : ColourScheme.light;

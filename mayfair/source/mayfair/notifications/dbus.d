@@ -1,7 +1,8 @@
 module mayfair.notifications.dbus;
 
 /*
-    Just enough of libdbus for notifications: a connection to the session bus, method calls built
+    Just enough of libdbus for notifications, and for hearing the desktop go light or dark (see
+    mayfair.windowing.themewatch): a connection to the session bus, method calls built
     argument by argument, and the signals that come back. libdbus is opened when it's first needed,
     as SDL opens it, and libwayland-client is opened for the Wayland backend: so it's no
     dependency to build Mayfair, and a machine without it only has no notifications.
@@ -70,6 +71,12 @@ extern (C) nothrow @nogc:
     uint function(DBusMessageIter*, int, const(void)*, int) message_iter_append_fixed_array;
     uint function(DBusMessageIter*, int, const(char)*, DBusMessageIter*) message_iter_open_container;
     uint function(DBusMessageIter*, DBusMessageIter*) message_iter_close_container;
+    // Reading a message's arguments, for a variant, which message_get_args can't
+    uint function(DBusMessage*, DBusMessageIter*) message_iter_init;
+    int function(DBusMessageIter*) message_iter_get_arg_type;
+    void function(DBusMessageIter*, void*) message_iter_get_basic;
+    void function(DBusMessageIter*, DBusMessageIter*) message_iter_recurse;
+    uint function(DBusMessageIter*) message_iter_next;
 }
 
 /// libdbus, opened. `fn` is null until open() has succeeded.
