@@ -324,6 +324,13 @@ protected:
 
     override void paint(float x, float y, float w, float h) nothrow @nogc
     {
+        // Not laid out -- in a pane put away -- it's nowhere to draw the text, or wrap it to
+        if (!(w == w && h == h))
+        {
+            _image.begin(scene ? scene.pixelScale : 1.0f);
+            _image.finish(); // nothing, which shows nothing
+            return;
+        }
         // The text goes inside the padding, which Yoga added round what measureLabel said
         const l = YGNodeLayoutGetPadding(node, YGEdgeLeft), t = YGNodeLayoutGetPadding(node, YGEdgeTop);
         x += l;

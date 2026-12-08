@@ -1,6 +1,6 @@
 module mayfair.text.raster;
 
-import core.stdc.math : cbrtf, floorf, powf, roundf;
+import core.stdc.math : cbrtf, fabsf, floorf, powf, roundf;
 import core.stdc.stdlib : free, malloc, realloc;
 import core.stdc.string : memcpy, memset;
 
@@ -102,6 +102,10 @@ enum tileSize = 4096;
 
 /// How many places across a pixel a glyph can be drawn at: thirds of a pixel (see the top).
 enum phases = 3;
+
+// The farthest from the origin, in pixels, a glyph's drawn: far enough for any text, near enough
+// that where its bitmap reaches, and how far apart two are, are still ints.
+private enum float farthest = 1 << 28;
 
 /// What text is drawn over, as far as is known: a solid colour, or not known. For subpixel text.
 struct Behind
@@ -266,6 +270,12 @@ public:
     void addGlyph(ref const PositionedGlyph g, float x, float y, Colour colour) nothrow @nogc
     {
         if (colour.a == 0 || !g.font)
+            return;
+        // Nowhere a picture could be: NaN, from a widget never laid out, or past where pixels
+        // can be counted in an int. Made one, it'd be at int.min, and a bitmap's offset from it
+        // would wrap round to the other end, the picture's width overflow, and its glyphs be
+        // copied far outside it.
+        if (!(fabsf(x * scale) < farthest && fabsf(y * scale) < farthest))
             return;
         if (glyphCount == glyphCapacity)
         {
@@ -883,6 +893,37 @@ private:
             b.coverage[row * bytes .. (row + 1) * bytes] = bm.buffer[row * bm.pitch .. row * bm.pitch + bytes];
         return b;
     }
+}
+
+// Text somewhere no picture could be -- a widget not laid out, its place NaN -- is left out,
+// not made a picture at int.min, whose glyphs would be copied outside it
+unittest
+{
+    import mayfair.text.fonts : defaultFont;
+
+    tvg_engine_init(1);
+    scope (exit) tvg_engine_term();
+    auto canvas = tvg_swcanvas_create(TVG_ENGINE_OPTION_NONE);
+    scope (exit) tvg_canvas_destroy(canvas); // and the text's paint with it
+    TextImage text;
+    text.create();
+    tvg_canvas_add(canvas, text.paint);
+    scope (exit) text.release();
+    auto run = shapeText(defaultFont(14), "Out of sight, wrapped to nothing");
+    foreach (x; [float.nan, float.infinity, -float.infinity, 3e9f, -3e9f])
+    {
+        text.begin(1);
+        text.addRun(run, x, 20, Colour(0, 0, 0));
+        text.addRun(run, 0, x, Colour(0, 0, 0));
+        text.finish();
+        assert(text.tileCount == 0 && !text.shown);
+    }
+    // And with text that is somewhere, only that's drawn
+    text.begin(1);
+    text.addRun(run, float.nan, 20, Colour(0, 0, 0));
+    text.addRun(run, 0, 20, Colour(0, 0, 0));
+    text.finish();
+    assert(text.tileCount == 1 && text.shown);
 }
 
 unittest
