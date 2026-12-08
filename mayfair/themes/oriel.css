@@ -117,8 +117,42 @@
     colour: var(--secondary-text);
 }
 
-.button {
-    background-radius: 8, 6;
+/*
+    Corners, as Apple's are, the same everywhere: 6 for what's pressed, typed into or picked --
+    buttons, fields, drop-downs, rows, menu items, tooltips -- and 10 for what holds them: popups,
+    lists, trees and tables, and an app's cards. A list's rows sit 4 inside it, so their corners
+    run parallel to its. What's round -- radio buttons, slider thumbs, the traffic lights -- stays
+    round, and a check box's small box keeps its 4.
+*/
+.button, .toggle-button {
+    background-radius: 8, 6; /* the focus ring, 2 outside the face */
+}
+
+.text-field, .text-area {
+    background-radius: 6;
+    border-radius: 6;
+}
+
+.combo-box {
+    background-radius: 6, 5;
+}
+
+.list-cell, .tree-cell, .menu-item, .menu-bar-item, .navigation-item, .tooltip,
+.tree-cell .disclosure {
+    background-radius: 6;
+}
+
+.list-view, .tree-view {
+    padding: 4;
+    background-radius: 10, 9;
+}
+
+.table-view, .popup {
+    background-radius: 10, 9;
+}
+
+.column-header-background {
+    background-radius: 9 9 0 0, 9 9 0 0;
 }
 
 /*
