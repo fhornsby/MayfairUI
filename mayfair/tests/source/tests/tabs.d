@@ -143,6 +143,15 @@ void navigationLists()
         d.key(SDL_Keycode.SDLK_END);
         d.key(SDL_Keycode.SDLK_UP);
         d.ui({ d.expect(list.selectedIndex, 2, "End, then Up"); });
+
+        // Entries hidden, as a search in a settings sidebar hides them: the keys pass over them
+        d.ui({ item(1).setVisible(false); item(3).setVisible(false); });
+        d.key(SDL_Keycode.SDLK_UP);
+        d.ui({ d.expect(list.selectedIndex, 0, "Up passes over a hidden entry"); });
+        d.key(SDL_Keycode.SDLK_DOWN);
+        d.ui({ d.expect(list.selectedIndex, 2, "and so does Down"); });
+        d.key(SDL_Keycode.SDLK_END);
+        d.ui({ d.expect(list.selectedIndex, 2, "End: the last one showing"); });
     });
 }
 

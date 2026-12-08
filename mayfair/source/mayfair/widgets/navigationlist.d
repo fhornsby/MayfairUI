@@ -39,7 +39,8 @@ import mayfair.widgets.widget;
     One is always selected once there are any -- the first, to start with -- and clicking it again
     leaves it so, which is what makes it a place rather than a switch. From the keyboard it's one
     stop for Tab, at the selected entry, and Up and Down, Home and End move the selection, which
-    follows at once, as GNOME's does.
+    follows at once, as GNOME's does, passing over entries that aren't visible -- those a search
+    has hidden, say.
 
     Its style class is "navigation-list", and each entry is a `.navigation-item`, :selected for
     the one chosen, and a heading is a `.navigation-heading`. To a screen reader it's a list box
@@ -147,8 +148,12 @@ private:
             item.showSelected(i == _selectedIndex);
     }
 
-    void step(NavigationItem from, int to)
+    // To entry `to`, or the next one on from it in the direction `by` that's showing: a search
+    // in the sidebar may have hidden some
+    void step(NavigationItem from, int to, int by)
     {
+        while (to >= 0 && to < cast(int) _items.length && !_items[to].visible)
+            to += by;
         if (to < 0 || to >= cast(int) _items.length)
             return;
         setSelectedIndex(to);
@@ -198,18 +203,18 @@ protected:
         if (_list && event.type == KeyEventType.pressed && !event.control && !event.alt)
         {
             const i = _list.indexOf(this);
-            int to = -1;
+            int to = -1, by = 1;
             switch (event.code)
             {
-                case KeyCode.up:   to = i - 1; break;
+                case KeyCode.up:   to = i - 1; by = -1; break;
                 case KeyCode.down: to = i + 1; break;
                 case KeyCode.home: to = 0; break;
-                case KeyCode.end:  to = cast(int) _list.length - 1; break;
+                case KeyCode.end:  to = cast(int) _list.length - 1; by = -1; break;
                 default: break;
             }
             if (to != -1 || event.code == KeyCode.up || event.code == KeyCode.down)
             {
-                _list.step(this, to);
+                _list.step(this, to, by);
                 event.consume();
                 return;
             }
