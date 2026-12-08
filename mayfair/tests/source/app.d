@@ -98,6 +98,7 @@ void main(string[] args)
     tests.dragdrop.out_();
     tests.clipboard.formats();
     tests.lists.listViews();
+    tests.lists.listScrolledBeforeLayout();
     tests.lists.tableViews();
     tests.lists.tableCopying();
     tests.lists.listCopying();

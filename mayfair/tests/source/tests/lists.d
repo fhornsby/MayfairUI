@@ -567,3 +567,46 @@ void listCopying()
         d.ui({ d.expect(Clipboard.text, "Cherry pie", "written as itemText says"); });
     });
 }
+
+/*
+    A list told to scroll to a row before it's laid out -- made and scrolled at once, or given
+    new items and scrolled -- gets there once it is: a model picker opening on the model in use
+    showed the top of the list instead.
+*/
+void listScrolledBeforeLayout()
+{
+    ListView!string list;
+    run("lists: scrolled to a row before it's laid out", {
+        string[] items;
+        foreach (i; 0 .. 500)
+            items ~= format!"Item %d"(i);
+        list = new ListView!string(items).prefHeight(200);
+        list.setSelectedIndex(400);
+        list.scrollTo(400);
+        return cast(Widget) new Column().padding(20).fillWidth(false).add(list);
+    }, (Driver d) {
+        bool inView(size_t index)
+        {
+            foreach (w; rowsOf(list))
+                if (auto c = cast(ListCell!string) w)
+                    if (c.visible && c.index == index)
+                        return c.boundsInScene.minY >= list.boundsInScene.minY - 0.5f
+                            && c.boundsInScene.maxY <= list.boundsInScene.maxY + 0.5f;
+            return false;
+        }
+        d.settle();
+        d.ui({ d.check(inView(400), "made and scrolled at once: the row's in view"); });
+
+        // New items, and a row of them scrolled to, as a picker filling in does
+        d.ui({
+            string[] more;
+            foreach (i; 0 .. 800)
+                more ~= format!"Other %d"(i);
+            list.setItems(more);
+            list.setSelectedIndex(700);
+            list.scrollTo(700);
+        });
+        d.settle();
+        d.ui({ d.check(inView(700), "new items, scrolled at once: the row's in view"); });
+    });
+}

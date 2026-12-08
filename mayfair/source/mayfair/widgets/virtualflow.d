@@ -128,8 +128,17 @@ public:
     /// Scrolls so row `index` is in view.
     final void reveal(size_t index)
     {
-        if (_rowHeight > 0 && index < _count)
-            scrollIntoView(Bounds(0, index * _rowHeight, 1, _rowHeight));
+        if (index >= _count)
+            return;
+        // Not laid out yet, as when its items have just been given: once it is
+        if (!ready)
+        {
+            _revealing = index;
+            requestUpdate();
+            return;
+        }
+        _revealing = size_t.max;
+        scrollIntoView(Bounds(0, index * _rowHeight, 1, _rowHeight));
     }
 
     /*
@@ -223,6 +232,8 @@ protected:
     override void arrange(float width, float height) nothrow @nogc
     {
         noticeViewport();
+        if (_revealing != size_t.max)
+            requestUpdate(); // laid out now: the row asked for can be scrolled to
         const w = width > _contentWidth ? width : _contentWidth;
         foreach (i, row; _rows)
             if (_shows[i] != size_t.max)
@@ -239,6 +250,14 @@ protected:
                 onViewportChanged();
         }
         refresh();
+        if (_revealing != size_t.max)
+        {
+            if (_revealing >= _count)
+                _revealing = size_t.max;
+            else if (ready)
+                reveal(_revealing);
+            // else arrange() asks for another pass, once there's been a layout
+        }
     }
 
     override void mounted() nothrow
@@ -269,6 +288,15 @@ private:
     size_t _count;
     float _rowHeight = 0, _fixedRowHeight = 0, _contentWidth = 0, _viewHeight = -1, _viewWidth = -1;
     bool _pendingRebind, _viewportMoved;
+    size_t _revealing = size_t.max; // a row to scroll to, asked for before there was a layout
+
+    // Whether a row can be scrolled to: there's a view, laid out, and rows of a known height, as
+    // many as it's given room for
+    bool ready() nothrow
+    {
+        return scene && _rowHeight > 0 && pane && pane.viewportBounds.height > 0
+            && YGNodeLayoutGetHeight(node) >= _count * _rowHeight - 0.5f;
+    }
 
     // A row's height, from the first item: the one every row has
     void measureRowHeight()
