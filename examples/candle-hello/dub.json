@@ -3,9 +3,9 @@
 		"Freddie Hornsby"
 	],
 	"copyright": "Copyright © 2026, Freddie Hornsby",
-	"description": "A hello world for the Oriel desktop in Mayfair: the look of the Oriel apps, frosted glass where Oriel blurs behind the window.",
+	"description": "A hello world for the Candle desktop in Mayfair: the look of the Candle apps, frosted glass where Candle blurs behind the window.",
 	"license": "MIT",
-	"name": "oriel-hello",
+	"name": "candle-hello",
 	"dependencies": {
 		"mayfairui:mayfair": {
 			"path": "../.."

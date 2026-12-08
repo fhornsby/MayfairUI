@@ -3,7 +3,7 @@ module mayfair.notifications.linux;
 /*
     Notifications on Linux and the BSDs, over D-Bus: to the freedesktop.org notification service
     (org.freedesktop.Notifications), which GNOME's shell, KDE's Plasma and every notification
-    daemon provide, and which is how any desktop -- Oriel too -- can show them without knowing
+    daemon provide, and which is how any desktop -- Candle too -- can show them without knowing
     anything of the app; or, in a Flatpak, where an app can't reach that service, to the desktop
     portal's (org.freedesktop.portal.Notification), which passes them on. Nothing of GNOME's, and
     no GLib: libdbus, opened when the first notification's shown (see mayfair.notifications.dbus).

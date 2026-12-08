@@ -1,7 +1,7 @@
 /*
-    What's this app's own, over the Oriel look (mayfair.theme.oriel, which app.d adds): the
+    What's this app's own, over the Candle look (mayfair.theme.candle, which app.d adds): the
     sidebar's width, and the hello. The palette, the frosted sidebar, the title bar following it,
-    and the traffic lights are Mayfair's Oriel stylesheet's.
+    and the traffic lights are Mayfair's Candle stylesheet's.
 */
 .sidebar {
     width: 200;

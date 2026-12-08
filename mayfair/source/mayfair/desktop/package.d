@@ -6,7 +6,7 @@ import std.process : environment;
     What the desktop wants of an app's look: its icon theme, where it puts the window buttons, and
     how it draws text. Everything in Mayfair that follows the desktop asks here, and nothing asks a
     desktop's own settings store itself, so no desktop's is built into the rest: GNOME's is read by
-    mayfair.desktop.gnome alone, and a desktop of its own -- Oriel's, say -- adds a source here and
+    mayfair.desktop.gnome alone, and a desktop of its own -- Candle's, say -- adds a source here and
     needs nothing else changed.
 
     Each setting is the first of these to say what it is:
@@ -23,12 +23,12 @@ import std.process : environment;
 
            Desktop.addSource(() {
                DesktopSettings s;
-               s.iconTheme = orielSettings.iconTheme;   // what it knows; the rest left unset
+               s.iconTheme = candleSettings.iconTheme;   // what it knows; the rest left unset
                return s;
            });
 
     3. The desktop's own store, as read by what's built in for it: GNOME's GSettings, which is
-       where Oriel keeps its settings for now too (mayfair.desktop.gnome). A program compiled with
+       where Candle keeps its settings for now too (mayfair.desktop.gnome). A program compiled with
        version MayfairNoGnome has none.
 
     4. Mayfair's own defaults.
@@ -124,10 +124,10 @@ static:
             read = false;
     }
 
-    /// Whether this is the Oriel desktop: $XDG_CURRENT_DESKTOP, a list separated by colons, names it.
-    bool isOriel() @trusted
+    /// Whether this is the Candle desktop: $XDG_CURRENT_DESKTOP, a list separated by colons, names it.
+    bool isCandle() @trusted
     {
-        return names(environment.get("XDG_CURRENT_DESKTOP", ""), "Oriel");
+        return names(environment.get("XDG_CURRENT_DESKTOP", ""), "Candle");
     }
 
 private:
@@ -271,5 +271,5 @@ unittest
     assert(antialiasingFrom("grayscale") == TextAntialiasing.greyscale);
     assert(antialiasingFrom("none") == TextAntialiasing.unset && orderFrom("") == SubpixelOrder.unset);
 
-    assert(names("Oriel", "Oriel") && names("ubuntu:GNOME", "GNOME") && !names("GNOME-Classic", "GNOME"));
+    assert(names("Candle", "Candle") && names("ubuntu:GNOME", "GNOME") && !names("GNOME-Classic", "GNOME"));
 }

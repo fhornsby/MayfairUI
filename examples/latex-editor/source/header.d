@@ -8,7 +8,7 @@ import workspace;
 /*
     The title bar, laid out in header.xml: a TitleBar of the app's own, whose buttons and menu
     hand what they do to the workspace. Its middle says the project's name, and its background
-    runs on behind the files, as the sidebar's frosted glass, in the Oriel theme. Its buttons and
+    runs on behind the files, as the sidebar's frosted glass, in the Candle theme. Its buttons and
     menu items are the workspace's commands, which header.xml names; its menu ends with the
     projects opened lately, as showRecent() is given them.
 */

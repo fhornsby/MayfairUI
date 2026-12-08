@@ -95,7 +95,7 @@ void titleBars()
 }
 
 /*
-    A title bar over a sidebar, in the Oriel theme: its glass (the first layer) over the sidebar
+    A title bar over a sidebar, in the Candle theme: its glass (the first layer) over the sidebar
     only, and the page's colour beside it, following the sidebar as it's hidden and resized; the
     compositor asked to blur behind that much of it; and the glass translucent with the window.
 */
@@ -124,14 +124,14 @@ void sidebarGlass()
         d.ui({
             bar = new TitleBar("Documents").sidebar(side);
             root.scene.titleBar(bar);
-            root.scene.stylesheets.add(orielStylesheet);
+            root.scene.stylesheets.add(candleStylesheet);
         });
         d.settle();
         void layers(float glass, string what)
         {
             d.ui({
                 const w = bar.boundsInScene.width;
-                d.check(bar.background.fills.length == 2, "the Oriel title bar's two layers");
+                d.check(bar.background.fills.length == 2, "the Candle title bar's two layers");
                 if (bar.background.fills.length != 2)
                     return;
                 const g = bar.backgroundInsets(0, w), p = bar.backgroundInsets(1, w);

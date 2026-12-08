@@ -17,7 +17,7 @@
         resources/views/preview.xml   the PDF, and the compile's logs   preview.d
         resources/views/header.xml    the title bar                     header.d
         resources/strings.xml         the app's text
-        resources/latex.css           its look, over the Oriel theme
+        resources/latex.css           its look, over the Candle theme
 
     and with no view of their own: project.d (the folder, and which file's the main one),
     documents.d (a file open in the editor), compiler.d (latexmk, and its log) and synctex.d.
@@ -41,7 +41,7 @@ void main(string[] args)
     work.header.setSidebar(work.files); // its background runs on behind the files, as glass
 
     auto scene = new Scene(content).titleBar(work.header);
-    scene.stylesheets.add(orielStylesheet);
+    scene.stylesheets.add(candleStylesheet);
     scene.stylesheets.add(stylesheet!(import("latex.css")));
     app.scene = scene;
     app.setTranslucent(true);

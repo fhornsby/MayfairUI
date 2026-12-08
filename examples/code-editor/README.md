@@ -1,7 +1,7 @@
 # code-editor
 
 A code editor, built with Mayfair's `TextView` and [`mayfair-code`](../../mayfair-code), in the
-Oriel theme.
+Candle theme.
 
 - **Files:** a folder's files are listed down the side, on frosted glass where the compositor
   blurs behind the window. Each file opened gets a tab.

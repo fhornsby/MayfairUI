@@ -152,7 +152,7 @@ and adds the toolkit around them.
   10 seconds with no input, the app hands back what it's no longer using -- the GC's and malloc's
   free memory -- once, until it's used again: `app.setIdleCleanUp(false)` turns that off, and
   `app.setIdleCleanUp(true, 30.seconds)` waits longer.
-- **Themes:** Mayfair's own, and the Oriel desktop's (`mayfair.theme.oriel`): its palette, its
+- **Themes:** Mayfair's own, and the Candle desktop's (`mayfair.theme.candle`): its palette, its
   traffic lights, and frosted-glass sidebars that run up behind the app's own title bar, which
   follows the sidebar as it's resized, hidden and shown (`TitleBar.sidebar`).
 - **Wayland first:** client-side decorations, fractional scaling, and frame pacing to the
@@ -270,11 +270,11 @@ download fails. To choose for yourself:
 | [`hello-web`](examples/hello-web) | The same, in a browser |
 | [`markdown-editor`](examples/markdown-editor) | A Markdown editor: a folder's files, a tab per document, and a live preview |
 | [`latex-editor`](examples/latex-editor) | OverBrief, a LaTeX editor in the manner of Overleaf: a project's files, the source and the PDF side by side, compiled with latexmk, SyncTeX both ways. Laid out in XML, a view and a module for each part |
-| [`code-editor`](examples/code-editor) | A code editor in the Oriel theme: a folder's files, a tab per file, highlighting, and language servers for errors, completions and definitions |
-| [`pdf-viewer`](examples/pdf-viewer) | A PDF viewer and editor, modelled on macOS's Preview, in the Oriel theme: markup, signatures, forms, page editing, export and printing |
+| [`code-editor`](examples/code-editor) | A code editor in the Candle theme: a folder's files, a tab per file, highlighting, and language servers for errors, completions and definitions |
+| [`pdf-viewer`](examples/pdf-viewer) | A PDF viewer and editor, modelled on macOS's Preview, in the Candle theme: markup, signatures, forms, page editing, export and printing |
 | [`gpu-cube`](examples/gpu-cube) | A `GpuView`: a lit cube drawn with WebGPU, spinning, and turned by dragging it |
 | [`appwrite-todo`](examples/appwrite-todo) | A to-do list stored in Appwrite, with sign-in |
-| [`oriel-hello`](examples/oriel-hello) | An app for the Oriel desktop environment (currently unreleased), with a frosted-glass sidebar |
+| [`candle-hello`](examples/candle-hello) | An app for the Candle desktop environment (currently unreleased), with a frosted-glass sidebar |
 
 ## To do
 

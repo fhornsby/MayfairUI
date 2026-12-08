@@ -9,7 +9,7 @@
 
     Ctrl+S saves, Ctrl+N starts a new file, Ctrl+O opens one, Ctrl+W closes the tab, Ctrl+F finds,
     Ctrl+H replaces, Ctrl+G goes to a line, Ctrl+Space completes, F12 goes to a definition, and
-    F9 shows or hides the files. In the Oriel desktop's look, its sidebar frosted glass where the
+    F9 shows or hides the files. In the Candle desktop's look, its sidebar frosted glass where the
     compositor blurs behind the window.
 */
 import std.algorithm : filter, sort, startsWith;
@@ -571,7 +571,7 @@ private:
     Editor editor;
 }
 
-/// The editor's own look, over the Oriel theme: the tree and tabs clear on the glass and the page.
+/// The editor's own look, over the Candle theme: the tree and tabs clear on the glass and the page.
 enum editorStyle = `
     .sidebar { padding: 6 6 6 6; }
     .sidebar .tree-view { background-colour: transparent; width: auto; height: auto; }
@@ -588,7 +588,7 @@ void main(string[] args)
     app.setSize(1200, 780);
     auto editor = new Editor(args.length > 1 ? args[1] : null);
     auto scene = new Scene(editor.root).titleBar(editor.titleBar);
-    scene.stylesheets.add(orielStylesheet);
+    scene.stylesheets.add(candleStylesheet);
     scene.stylesheets.add(stylesheet!editorStyle);
     app.scene = scene;
     app.setTranslucent(true);

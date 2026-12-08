@@ -11,7 +11,7 @@ import core.stdc.string : strcmp;
 /*
     Whether SDL is going to use Wayland: it's there, and nothing's asked for another driver first.
     SDL_VIDEO_DRIVER (or SDL2's SDL_VIDEODRIVER) is a list SDL tries in order, "wayland,x11" say,
-    as Oriel's session sets it, so the first in it is the one to go by. A guess, for what has to be
+    as Candle's session sets it, so the first in it is the one to go by. A guess, for what has to be
     decided before SDL starts: once it has, SDL_GetCurrentVideoDriver says.
 */
 bool onWayland() nothrow @nogc

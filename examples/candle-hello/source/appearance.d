@@ -5,7 +5,7 @@ import mayfair;
 /*
     The sidebar's second page, laid out in resources/views/appearance.xml: whether the window's frosted
     glass right now. The scene says, in its translucentProperty, which follows the compositor's
-    blur as it comes and goes: turn Translucency off in Oriel Settings and the page changes along
+    blur as it comes and goes: turn Translucency off in Candle Settings and the page changes along
     with the window.
 */
 @View("appearance.xml")

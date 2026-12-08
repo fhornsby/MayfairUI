@@ -83,7 +83,7 @@ And three modules with no view, the app's logic:
 
 `source/app.d` is `main`. It makes the window, loads `main.xml` with a `Workspace`, gives it the
 title bar, and opens the project. `resources/strings.xml` has the app's text, which the views
-use as `%id` and the code as `tr!"id"`, and `resources/latex.css` its look, over the Oriel theme.
+use as `%id` and the code as `tr!"id"`, and `resources/latex.css` its look, over the Candle theme.
 
 The title bar's buttons and menu are written as `action="$commands.save"` in `header.xml`. Each
 takes its name, icon and shortcut from the command, and `Workspace.updateCommands` says which can

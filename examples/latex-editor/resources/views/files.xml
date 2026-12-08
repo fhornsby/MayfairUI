@@ -4,7 +4,7 @@
     The project's files: what's in a FilesPane (files.d), which <root> stands for. A heading with
     buttons to make a file or a folder, and the folder's tree, each folder opened as it's
     expanded -- or, with no project open, a button to open one. On the sidebar's frosted glass,
-    in the Oriel theme.
+    in the Candle theme.
 -->
 <root styleClass="sidebar files-pane" spacing="2">
     <Row spacing="2" alignment="centreLeft" padding="4 2 4 8">

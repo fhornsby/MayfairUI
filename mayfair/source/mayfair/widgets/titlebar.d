@@ -461,7 +461,7 @@ package:
 /*
     Which window buttons the desktop puts where, as mayfair.desktop finds it: GNOME's
     button-layout, today. Minimise, maximise and close at the end if nothing says, which is where
-    they always are on Oriel. Read once, as the icon theme is.
+    they always are on Candle. Read once, as the icon theme is.
 */
 private string buttonLayout()
 {

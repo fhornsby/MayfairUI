@@ -24,7 +24,7 @@ static import store;
 string tour() { return buildPath(dirName(__FILE_FULL_PATH__), "..", "samples", "tour.pdf"); }
 
 /*
-    The viewer's own look, over the Oriel theme (mayfair.theme.oriel): the sidebar's tabs small and
+    The viewer's own look, over the Candle theme (mayfair.theme.candle): the sidebar's tabs small and
     clear on its glass, the markup toolbar a strip of the page under the title bar, and the status line.
 */
 enum viewerStyle = `
@@ -56,8 +56,8 @@ Viewer openWindow(string path, Window window = null)
     }
     auto v = new Viewer(window);
     auto scene = new Scene(v.root).titleBar(v.titleBar);
-    // The Oriel look, then the viewer's own: on the scene, so the title bar has them too
-    scene.stylesheets.add(orielStylesheet);
+    // The Candle look, then the viewer's own: on the scene, so the title bar has them too
+    scene.stylesheets.add(candleStylesheet);
     scene.stylesheets.add(stylesheet!viewerStyle);
     window.scene = scene;
     // Frosted glass in the sidebar where the compositor blurs what's behind the window; opaque elsewhere

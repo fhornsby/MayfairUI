@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- The app's text, in UK English. A view puts one in with %id, and code with tr!"id"; to
      translate it, name more languages on <strings> and give each string its text in them, as
-     examples/oriel-hello does. -->
+     examples/candle-hello does. -->
 <strings>
     <string id="app_name">OverBrief</string>
     <string id="files">Files</string>

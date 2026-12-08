@@ -18,9 +18,9 @@ import mayfair.desktop;
 
     and failing GSettings, GTK's settings.ini for the icon theme.
 
-    Oriel keeps its icon theme in GSettings for now, but has no setting of its own for the window
-    buttons, whose place on Oriel is always the same, or for antialiasing: GNOME's keys for them
-    there are only GNOME's defaults, so on Oriel they're left unset, for Mayfair's own.
+    Candle keeps its icon theme in GSettings for now, but has no setting of its own for the window
+    buttons, whose place on Candle is always the same, or for antialiasing: GNOME's keys for them
+    there are only GNOME's defaults, so on Candle they're left unset, for Mayfair's own.
 */
 package(mayfair) DesktopSettings gnomeSettings()
 {
@@ -28,14 +28,14 @@ package(mayfair) DesktopSettings gnomeSettings()
         return DesktopSettings.init; // a browser has no programs to run, and no desktop to ask
     else
     {
-        const oriel = Desktop.isOriel();
+        const candle = Desktop.isCandle();
         string[] commands = ["gsettings list-recursively org.gnome.desktop.interface"];
-        if (!oriel)
+        if (!candle)
             commands ~= "gsettings get org.gnome.desktop.wm.preferences button-layout";
         const outputs = runAll(commands);
 
-        auto s = fromInterface(outputs[0], oriel);
-        if (!oriel)
+        auto s = fromInterface(outputs[0], candle);
+        if (!candle)
             s.buttonLayout = quoted(outputs[1]);
         if (s.iconTheme is null)
             s.iconTheme = gtkIconTheme();
@@ -44,7 +44,7 @@ package(mayfair) DesktopSettings gnomeSettings()
 }
 
 /// What `gsettings list-recursively org.gnome.desktop.interface` says, for Mayfair.
-package(mayfair) DesktopSettings fromInterface(string listed, bool oriel) pure @safe
+package(mayfair) DesktopSettings fromInterface(string listed, bool candle) pure @safe
 {
     string iconTheme, antialiasing, order, scheme;
     foreach (line; lines(listed))
@@ -53,9 +53,9 @@ package(mayfair) DesktopSettings fromInterface(string listed, bool oriel) pure @
         const key = field(line, 1), value = quoted(rest(line, 2));
         if (key == "icon-theme")
             iconTheme = value;
-        else if (key == "font-antialiasing" && !oriel)
+        else if (key == "font-antialiasing" && !candle)
             antialiasing = value;
-        else if (key == "font-rgba-order" && !oriel)
+        else if (key == "font-rgba-order" && !candle)
             order = value;
         else if (key == "color-scheme")
             scheme = value;
@@ -213,7 +213,7 @@ unittest
     assert(s.iconTheme == "Papirus Dark", s.iconTheme);
     assert(s.textAntialiasing == TextAntialiasing.subpixel && s.subpixelOrder == SubpixelOrder.bgr);
 
-    // On Oriel, only what Oriel keeps there
+    // On Candle, only what Candle keeps there
     const o = fromInterface(listed, true);
     assert(o.iconTheme == "Papirus Dark");
     assert(o.textAntialiasing == TextAntialiasing.unset && o.subpixelOrder == SubpixelOrder.unset);
