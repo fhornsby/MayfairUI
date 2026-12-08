@@ -8,6 +8,7 @@ public import mayfair.widgets.label;
 public import mayfair.widgets.buttonbase;
 public import mayfair.widgets.button;
 public import mayfair.widgets.toggle;
+public import mayfair.widgets.toggleswitch;
 public import mayfair.widgets.checkbox;
 public import mayfair.widgets.textinputcontrol;
 public import mayfair.widgets.textfield;

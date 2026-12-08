@@ -343,6 +343,60 @@
     opacity: 0.4;
 }
 
+/*
+    Switches: a rounded track, the field's border colour while it's off and the accent while it's
+    on, with a round thumb that slides from one end to the other. The focus ring is a border
+    outside the track, with a gap, as a check box's is.
+*/
+.switch {
+    colour: var(--text);
+    graphic-text-gap: 12;
+    padding: 2;
+}
+
+.switch > .track {
+    --ring: transparent;
+    --fill: var(--field-border);
+    width: 40;
+    height: 24;
+    padding: 2;
+    background-colour: var(--fill);
+    background-radius: 1em;
+    border-colour: var(--ring);
+    border-width: 2;
+    border-insets: -4;
+    border-radius: 1em;
+    transition: background-colour 150ms ease-out, border-colour 150ms ease-out;
+}
+
+.switch:hover > .track {
+    --fill: var(--field-hover-border);
+}
+
+.switch:selected > .track {
+    --fill: var(--accent);
+}
+
+.switch:focus-visible > .track {
+    --ring: var(--focus);
+}
+
+.switch > .track > .thumb {
+    width: 20;
+    height: 20;
+    background-colour: #00000026, #ffffff;
+    background-insets: 0, 0.5;
+    background-radius: 1em;
+}
+
+.switch:armed > .track > .thumb {
+    width: 24;
+}
+
+.switch:disabled {
+    opacity: 0.4;
+}
+
 /* A text area's padding is its text's, inside the scroll pane, so it scrolls with it; the area
    itself keeps just enough to stay inside its own border */
 .text-area {

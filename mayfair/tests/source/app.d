@@ -61,6 +61,7 @@ void main(string[] args)
     tests.wrapping.cutShortInARow();
     tests.toggles.checkBoxes();
     tests.toggles.radioGroup();
+    tests.toggles.switches();
     tests.toggles.toggleButtons();
     tests.controls.sliders();
     tests.controls.progressBars();

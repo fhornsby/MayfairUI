@@ -218,3 +218,41 @@
 .title-bar .end:hover .window-button .icon {
     opacity: 1;
 }
+
+/*
+    Switches, as macOS's are: a grey track while off, the accent while on, and a white thumb with a
+    hairline round it. A little narrower than Mayfair's own, as Apple's are beside their labels.
+*/
+.root {
+    --switch-off: #e3e3e8;
+}
+
+@media (prefers-colour-scheme: dark) {
+    .root {
+        --switch-off: #46464a;
+    }
+}
+
+.switch > .track {
+    --fill: var(--switch-off);
+    width: 38;
+    height: 22;
+}
+
+.switch:hover > .track {
+    --fill: var(--switch-off);
+}
+
+.switch:selected > .track {
+    --fill: var(--accent);
+}
+
+.switch > .track > .thumb {
+    width: 18;
+    height: 18;
+}
+
+.switch:armed > .track > .thumb {
+    width: 22;
+}
+

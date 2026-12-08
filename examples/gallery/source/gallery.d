@@ -158,13 +158,18 @@ Widget togglesPage(Report report)
     });
 
     return page("Toggles", "Check boxes are on or off, or neither: a check box that allows it cycles through "
-                ~ "indeterminate too. Radio buttons in a group allow one choice, and the arrow keys move between them.")
+                ~ "indeterminate too. Radio buttons in a group allow one choice, and the arrow keys move between them. "
+                ~ "A switch is for a setting that takes effect at once.")
         .add(section("Check boxes", new Column().spacing(8)
             .add(new CheckBox("Wrap lines").selected(true).onAction({ report("Wrap lines toggled"); }))
             .add(new CheckBox("Some of these").allowIndeterminate(true).indeterminate(true)
                 .onAction({ report("Some of these toggled"); }))
             .add(new CheckBox("Can't change this").selected(true).disable(true))))
-        .add(section("Radio buttons", new Column().spacing(8).add(small).add(medium).add(large)));
+        .add(section("Radio buttons", new Column().spacing(8).add(small).add(medium).add(large)))
+        .add(section("Switches", new Column().spacing(8).fillWidth(false)
+            .add(new Switch("Wi-Fi").selected(true).onAction({ report("Wi-Fi switched"); }))
+            .add(new Switch("Do Not Disturb").onAction({ report("Do Not Disturb switched"); }))
+            .add(new Switch("Can't change this").selected(true).disable(true))));
 }
 
 Widget textPage(Report report)

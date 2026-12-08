@@ -1,5 +1,7 @@
 module tests.toggles;
 
+import core.thread : Thread;
+import core.time : msecs;
 import harness;
 import mayfair;
 
@@ -110,3 +112,35 @@ void toggleButtons()
         d.ui({ d.check(!right.selected && group.selectedToggle is null, "and none, unlike radio buttons"); });
     });
 }
+
+/// Switches: a click turns one over and runs its action, the thumb slides to the end it's on,
+/// Space does the same, and a disabled one doesn't change.
+void switches()
+{
+    Switch plain, labelled, off;
+    int actions;
+    run("toggles: switches", {
+        auto root = new Column().fillWidth(false).spacing(8).padding(10);
+        plain = new Switch().onAction({ actions++; });
+        labelled = new Switch("Do Not Disturb").selected(true);
+        off = new Switch().disable(true);
+        root.add(plain).add(labelled).add(off);
+        return cast(Widget) root;
+    }, (Driver d) {
+        d.ui({
+            d.check(labelled.selected && labelled.position == 1, "one made on starts at the end, not sliding there");
+            d.check(plain.boundsInScene.width < labelled.boundsInScene.width, "its text beside it");
+        });
+        d.click(plain);
+        Thread.sleep(250.msecs); // the slide's 150 ms
+        d.settle();
+        d.ui({ d.check(plain.selected && actions == 1 && plain.position == 1, "a click turns it on, and the thumb slides over"); });
+        d.key(SDL_Keycode.SDLK_SPACE);
+        Thread.sleep(250.msecs);
+        d.settle();
+        d.ui({ d.check(!plain.selected && actions == 2 && plain.position == 0, "Space turns it off again"); });
+        d.click(off);
+        d.ui({ d.check(!off.selected, "a disabled one doesn't change"); });
+    });
+}
+

@@ -65,7 +65,7 @@ doesn't exist) is a compile error, not a crash.
 Mayfair builds on other people's libraries for drawing, layout and text (see [Thanks](#thanks)),
 and adds the toolkit around them.
 
-- **Widgets:** buttons, check boxes, toggles, text fields and areas, password fields, sliders,
+- **Widgets:** buttons, check boxes, toggles, switches, text fields and areas, password fields, sliders,
   progress bars, combo boxes, menus, dialogs, tabs, list, tree and table views (virtualised, so
   they scale to large data), a navigation sidebar, a scroll pane, a split pane, a canvas, images, icons, Lottie
   animations, and LiteWebView for simple HTML.

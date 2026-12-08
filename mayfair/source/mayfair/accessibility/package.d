@@ -28,6 +28,7 @@ enum AccessibleRole
     node,              /// Nothing in particular: a container. What a plain Widget is.
     button,
     toggleButton,      /// A button that stays in or out; its state goes in AccessibleNode.toggled
+    switch_,           /// On or off, as a light switch is; its state goes in AccessibleNode.toggled (`switch` is D's)
     checkBox,
     radioButton,
     label,             /// Text that doesn't change by itself: its text goes in AccessibleNode.value
@@ -320,6 +321,7 @@ package(mayfair) accesskit_role toAccessKit(AccessibleRole role) nothrow @nogc
         case AccessibleRole.node:              return ACCESSKIT_ROLE_GENERIC_CONTAINER;
         case AccessibleRole.button:            return ACCESSKIT_ROLE_BUTTON;
         case AccessibleRole.toggleButton:      return ACCESSKIT_ROLE_BUTTON; // a button with a toggled state is one
+        case AccessibleRole.switch_:           return ACCESSKIT_ROLE_SWITCH;
         case AccessibleRole.checkBox:          return ACCESSKIT_ROLE_CHECK_BOX;
         case AccessibleRole.radioButton:       return ACCESSKIT_ROLE_RADIO_BUTTON;
         case AccessibleRole.label:             return ACCESSKIT_ROLE_LABEL;
