@@ -1,0 +1,39 @@
+WebGPU drew every picture as though its colours were straight, multiplying them by alpha,
+when the raw loader's ARGB8888 and ABGR8888 (and webp and jpg) pictures are already
+premultiplied. Their edges came out darker than they should: a glyph's half-covered pixel at
+coverage c showed ink.c^2 + ground.(1-c), so grey text on a lighter ground went darker than
+its own ink and smudged. The software and OpenGL engines get this right. The picture's own
+premultiplied flag now reaches the image shaders in options.y. The blend shader had it the
+other way round, taking every picture as premultiplied, and now multiplies straight ones.
+
+--- a/src/renderer/gpu_engine/wg/tvgWgRenderer.cpp	2026-12-08 20:21:47.269087100 +0000
++++ b/src/renderer/gpu_engine/wg/tvgWgRenderer.cpp	2026-12-08 20:21:47.315253137 +0000
+@@ -202,6 +202,8 @@
+     if (!data || (flags & (RenderUpdateFlag::Blend | RenderUpdateFlag::Color))) {
+         renderDataPicture->renderSettings.update(mContext, surface->cs, opacity);
+     }
++    // the image shaders read whether the colours are already multiplied by alpha from options.y
++    renderDataPicture->renderSettings.settings.options.vec[1] = surface->premultiplied ? 1.0f : 0.0f;
+ 
+     // update image data
+     if (updateGeometry) {
+--- a/src/renderer/gpu_engine/wg/tvgWgShaderSrc.cpp	2026-12-08 20:21:47.262461457 +0000
++++ b/src/renderer/gpu_engine/wg/tvgWgShaderSrc.cpp	2026-12-08 20:21:47.315096199 +0000
+@@ -203,6 +203,8 @@
+ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+     var Sc: vec4f = textureSample(uTextureView, uSampler, in.vTexCoord.xy);
+     let So: f32 = uPaintSettings.options.a;
++    // options.y is 1 when the picture's colours are already multiplied by its alpha
++    if (uPaintSettings.options.y > 0.5) { return Sc * So; }
+     return vec4f(Sc.rgb * Sc.a * So, Sc.a * So);
+ };
+ )";
+@@ -411,6 +413,8 @@
+     data.So = uPaintSettings.options.a;
+     data.Dc = colorDst.rgb;
+     data.Da = colorDst.a;
++    // options.y is 1 when the picture's colours are already multiplied by its alpha
++    if (uPaintSettings.options.y < 0.5) { data.Sc = data.Sc * data.Sa; }
+     data.Sc = data.Sc * data.So;
+     data.Sa = data.Sa * data.So;
+     return data;

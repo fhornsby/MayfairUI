@@ -109,6 +109,22 @@
     backdrop-blur: true;
 }
 
+/*
+    Secondary text on the glass is black at half strength (white, in the dark), not a grey, as
+    macOS's vibrant labels are. Whatever's behind the window shows through the glass, and a grey
+    that stands off the opaque page sinks into a mid-grey blur: ink that lets the ground through
+    darkens with it, and stands off it about as far whatever's there.
+*/
+.root:translucent .sidebar {
+    --secondary-text: #00000080;
+}
+
+@media (prefers-colour-scheme: dark) {
+    .root:translucent .sidebar {
+        --secondary-text: #ffffff8c;
+    }
+}
+
 .page {
     background-colour: var(--page);
 }
