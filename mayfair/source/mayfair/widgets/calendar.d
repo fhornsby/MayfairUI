@@ -156,6 +156,7 @@ private:
         {
             _weekdays[i] = new Label().styleClass("weekday").accessibleHidden(true);
             _weekdays[i].setTextAlignment(TextAlignment.centre);
+            _weekdays[i].setMaxWidth(float.infinity); // the column's width, so it centres over the days
             _grid.add(_weekdays[i], i + 1, 0);
         }
         foreach (w; 0 .. 6)

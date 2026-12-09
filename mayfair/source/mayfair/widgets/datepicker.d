@@ -39,7 +39,9 @@ public:
         super(null);
         styleClass.add("date-picker");
         setAccessibleRole(AccessibleRole.button);
-        _calendar = new Calendar(date);
+        // Just the days: a week's number is one more thing to read for someone choosing a date.
+        // calendar.showWeekNumbers(true) puts them back
+        _calendar = new Calendar(date).showWeekNumbers(false);
         _date = _calendar.date;
         // A day's chosen when it's clicked, or Enter or Space is pressed on it: the arrows only
         // move about the calendar until then
