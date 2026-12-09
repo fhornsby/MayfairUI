@@ -1,0 +1,20 @@
+.dub
+docs.json
+__dummy.html
+docs/
+/camera
+camera.so
+camera.dylib
+camera.dll
+camera.a
+camera.lib
+camera-test-*
+*.exe
+*.pdb
+*.o
+*.obj
+*.lst
+# profiling output
+/trace*.txt
+/strace.log
+/perf.data

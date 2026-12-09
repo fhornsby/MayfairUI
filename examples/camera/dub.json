@@ -1,0 +1,20 @@
+{
+	"authors": [
+		"Freddie Hornsby"
+	],
+	"copyright": "Copyright © 2026, Freddie Hornsby",
+	"description": "A camera: what it sees, in a window, and photos of it, with mayfair-camera.",
+	"license": "MIT",
+	"name": "camera",
+	"dependencies": {
+		"mayfairui:mayfair": {
+			"path": "../.."
+		},
+		"mayfairui:mayfair-camera": {
+			"path": "../.."
+		}
+	},
+	"stringImportPaths": [
+		"resources"
+	]
+}

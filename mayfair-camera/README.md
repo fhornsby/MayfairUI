@@ -33,6 +33,9 @@ and in a view:
 <CameraView id="preview" autoStart="true" scaling="cover"/>
 ```
 
+[`examples/camera`](../examples/camera) is a whole app built with it: a photo booth, with a
+menu of cameras, a mirror switch, and a shutter that saves photos.
+
 ## How it behaves
 
 **Nothing opens as it's made.** `new Camera()` opens nothing; `start()` does, and returns at once.

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The window, below its title bar: what the camera sees, filling it, and below that the
+     controls. app.d gives the preview its camera, and says what's wrong, over it, when there's
+     no picture. The controls are a ConstraintLayout: the shutter in the middle whatever's either
+     side of it, the mirror switch at the left and the last photo at the right. -->
+<?import mayfair.camera?>
+<Dock>
+    <centre>
+        <Stack styleClass="stage">
+            <CameraView id="preview" autoStart="true"/>
+            <Column id="placeholder" styleClass="placeholder" spacing="10" alignment="centre" fillWidth="false" visible="false">
+                <Icon iconName="camera-disabled-symbolic" iconSize="64"/>
+                <Label id="problem" styleClass="problem"/>
+                <Label id="detail" wrapText="true" textAlignment="centre" maxWidth="380"/>
+                <Button id="retry" text="Try Again" onAction="retry"/>
+            </Column>
+            <Widget id="flash" styleClass="flash" visible="false"/>
+        </Stack>
+    </centre>
+    <bottom>
+        <ConstraintLayout styleClass="controls" constraints="height >= 76">
+            <Switch id="mirror" text="Mirror" selected="true"
+                    ConstraintLayout.constraints="left == 20; centreY == parent.centreY"/>
+            <Button id="shutter" styleClass="shutter" accessibleText="Take Photo" defaultButton="true" disable="true"
+                    onAction="takePhoto" ConstraintLayout.constraints="centreX == parent.centreX; centreY == parent.centreY"/>
+            <Button id="lastPhoto" styleClass="last-photo" accessibleText="Open the Last Photo" visible="false"
+                    onAction="openLastPhoto" ConstraintLayout.constraints="right == parent.right - 20; centreY == parent.centreY"/>
+        </ConstraintLayout>
+    </bottom>
+</Dock>

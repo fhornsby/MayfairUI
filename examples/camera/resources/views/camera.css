@@ -1,0 +1,59 @@
+/*
+    What's this app's own, over the Candle look (mayfair.theme.candle, which app.d adds): the
+    picture on black, as a camera's viewfinder is, a round shutter, and the last photo as a
+    thumbnail.
+*/
+.stage {
+    background-colour: black;
+}
+
+.placeholder .label {
+    colour: #e5e5ea;
+}
+
+.placeholder .icon {
+    icon-colour: #8e8e93;
+}
+
+.problem {
+    font-size: 18;
+    font-weight: 600;
+}
+
+.flash {
+    background-colour: white;
+}
+
+.controls {
+    background-colour: var(--background);
+}
+
+/* A white disc in a ring, as a camera's shutter button is, with no icon or text. As a default button, Enter takes a
+   photo; it's drawn as a shutter rather than in the accent all the same */
+.button.shutter, .button.shutter:default {
+    --face: white;
+    width: 54;
+    height: 54;
+    min-width: 54;
+    min-height: 54;
+    padding: 0;
+    background-colour: var(--text), var(--face);
+    background-insets: 0, 4;
+    background-radius: 27, 23;
+}
+
+.button.shutter:hover, .button.shutter:default:hover {
+    --face: #ececec;
+}
+
+.button.shutter:pressed, .button.shutter:default:pressed {
+    --face: #c7c7cc;
+}
+
+.button.shutter:disabled {
+    opacity: 0.35;
+}
+
+.button.last-photo {
+    padding: 3;
+}

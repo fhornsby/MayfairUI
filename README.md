@@ -277,6 +277,7 @@ download fails. To choose for yourself:
 | [`latex-editor`](examples/latex-editor) | OverBrief, a LaTeX editor in the manner of Overleaf: a project's files, the source and the PDF side by side, compiled with latexmk, SyncTeX both ways. Laid out in XML, a view and a module for each part |
 | [`code-editor`](examples/code-editor) | A code editor in the Candle theme: a folder's files, a tab per file, highlighting, and language servers for errors, completions and definitions |
 | [`pdf-viewer`](examples/pdf-viewer) | A PDF viewer and editor, modelled on macOS's Preview, in the Candle theme: markup, signatures, forms, page editing, export and printing |
+| [`camera`](examples/camera) | A camera, as a photo booth is: what it sees, mirrored, and a shutter that saves photos to Pictures. Built with `mayfair-camera` |
 | [`gpu-cube`](examples/gpu-cube) | A `GpuView`: a lit cube drawn with WebGPU, spinning, and turned by dragging it |
 | [`appwrite-todo`](examples/appwrite-todo) | A to-do list stored in Appwrite, with sign-in |
 | [`candle-hello`](examples/candle-hello) | An app for the Candle desktop environment (currently unreleased), with a frosted-glass sidebar |
