@@ -164,7 +164,10 @@ In packages of their own:
 - **Video and audio:** [`mayfair-media`](mayfair-media) has `Media`, `MediaPlayer` and
   `MediaView`, as JavaFX has them, with the controls left to the app to build from Mayfair's
   widgets. [`mayfair-gstreamer`](mayfair-gstreamer) plays them with the system's GStreamer, which
-  is LGPL: see its README for what it needs and its licences.
+  is LGPL: see its README for what it needs and its licences. A `MediaView` shows any
+  `VideoSource`: a player, a camera, or a `VideoFeed` of frames the app makes itself.
+- **Cameras:** [`mayfair-camera`](mayfair-camera) has `Camera`, captured with SDL3, and
+  `CameraView`. No computer vision: the frames are the app's to do what it likes with.
 - **PDFs:** [`mayfair-pdf`](mayfair-pdf) has `PdfDocument`, and `PdfView` to read one in: zoom,
   search, selecting and copying text, links, and a sidebar of thumbnails and contents. Documents
   can be edited and saved: pages rotated, moved, deleted, inserted and cropped; annotations made
@@ -242,7 +245,7 @@ Or fetch it from git, with no checkout of your own:
 ```
 
 The others (`mayfairui:mayfair-pdf`, `mayfairui:mayfair-media`, `mayfairui:mayfair-gstreamer`,
-`mayfairui:mayfair-code`) are named the same way.
+`mayfairui:mayfair-camera`, `mayfairui:mayfair-code`) are named the same way.
 
 The first build compiles its C and C++ dependencies (`mayfair/vendor/build.sh`), which takes a
 few minutes; after that they're only rebuilt when they change.
@@ -319,6 +322,11 @@ What's still to be done, that I know of:
 - Choosing audio and subtitle tracks, the playback rate, and subtitles drawn by Mayfair.
 - Loading ahead for a feed: players for the items just off screen, ready before they're scrolled to.
 - Test network streams and their buffering, other formats, and macOS and Windows.
+
+**Cameras**
+- Recording, to a file, once there's an FFmpeg package to encode with.
+- Hearing cameras plugged in and taken out as SDL's events say, rather than looking every second.
+- Frames on the GPU, from cameras that give them there, without a copy through the CPU.
 
 **PDFs**
 - Redacting, and text boxes edited on the page, in fonts with more than Latin-1.

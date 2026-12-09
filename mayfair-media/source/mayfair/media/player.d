@@ -3,6 +3,7 @@ module mayfair.media.player;
 import core.time : Duration;
 import mayfair.media.backend;
 import mayfair.media.media;
+import mayfair.media.source;
 import mayfair.properties;
 
 /*
@@ -30,6 +31,8 @@ import mayfair.properties;
     disposed player lets go of the backend's session, its thread and everything it held, without
     the UI thread waiting for any of it.
 
+    It's a VideoSource, so a MediaView shows it, and anything else that reads frames can watch it.
+
     setMedia() plays something else with the same player, from the start, paused: what a list
     whose cells are reused as it scrolls does, giving each cell's player the media of the item
     it's showing now. Nothing from the media before it -- a late frame, an error -- reaches the
@@ -40,7 +43,7 @@ import mayfair.properties;
     a library of its own, with a licence of its own (see mayfair-gstreamer's README). With none,
     the player halts with MediaErrorKind.noBackend.
 */
-final class MediaPlayer
+final class MediaPlayer : VideoSource
 {
 public:
     /// A player for `media`, if given -- or for whatever setMedia gives it later -- played by
@@ -439,8 +442,3 @@ enum MediaStatus
     disposed,  /// dispose() was called
 }
 
-/// What a player tells of each new frame: a MediaView, while it's in a window.
-interface FrameWatcher
-{
-    void frameChanged();
-}

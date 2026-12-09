@@ -10,6 +10,7 @@ MIT licence.
 | `mayfair-media` | This one: the API, the backend interfaces, and `MediaView`. No GStreamer, no FFmpeg. |
 | [`mayfair-gstreamer`](../mayfair-gstreamer) | A backend on the system's GStreamer: the first, and so far the only one. |
 | `mayfair-ffmpeg` | Not written yet: a backend on FFmpeg, with SDL3 for the sound, under FFmpeg's terms. |
+| [`mayfair-camera`](../mayfair-camera) | Cameras, captured with SDL3: a `Camera` is a `VideoSource`, which a `MediaView` shows. |
 
 ```d
 import mayfair;
@@ -49,11 +50,38 @@ Its `status` goes `unknown` (loading) → `ready` → `playing` / `paused` / `st
 `stopped` / `ended`, or `halted` on an error, and `disposed`. That's JavaFX's `MediaPlayer.Status`
 with `ended` added, for a player that's stopped at the end: `play()` from there starts again.
 
-**`MediaView`** shows a player's video. It's an ordinary widget: laid out, clipped by what holds it,
+**`MediaView`** shows a player's video -- or any `VideoSource`'s (below). It's an ordinary widget: laid out, clipped by what holds it,
 faded, transformed and drawn over like any other, in the window's own drawing. `scaling` is `fit`
 (the default: the whole picture, with bars), `cover` (filling the view, cut off at its edges, for
 a grid or a feed) or `stretch`; `videoBounds()` says where the picture is, for whatever's laid
 over it. Its natural size is the video's.
+
+## Video from anywhere: `VideoSource`
+
+A `MediaView` shows a `VideoSource`, and a `MediaPlayer` is only one of them. A
+[`Camera`](../mayfair-camera) is another, and a **`VideoFeed`** is frames the app makes itself:
+the output of its own OpenCV pipeline, a remote desktop's stream, a picture drawn frame by frame.
+Mayfair doesn't need to know where they came from.
+
+```d
+auto feed = new VideoFeed();
+auto view = new MediaView(feed);           // or a player, or a camera
+auto mirror = new MediaView(feed).mirrored(true);
+
+// From any thread: the frame's the feed's from now on
+feed.submit(new PixelFrame(pixels, width, height));
+feed.submit(pixels, width, height, stride); // or a copy of pixels the app keeps
+```
+
+A source has one frame at a time, its newest, and tells whoever's watching (`watch`, with a
+`FrameWatcher`) when there's another, on the UI thread. Any number can watch one source: a
+preview, a thumbnail and a recorder can all read one camera. A frame belongs to its source until
+the next replaces it, and is released then, so a watcher that wants to keep one copies it. Frames
+submitted faster than the window takes them replace each other, so video never queues up behind a
+slow frame. Every frame says its size, its stride (`map`), how wide its pixels are, and when it's
+from (`timestamp`); its pixels are 32-bit `0xAARRGGBB`, premultiplied.
+
+`MediaView.mediaPlayer` still works as it did: it's the `source`, when that's a player.
 
 ## How it behaves
 

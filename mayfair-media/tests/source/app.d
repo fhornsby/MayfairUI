@@ -24,6 +24,7 @@ void main()
     noBackend();
     viewShowsFrames();
     viewDetachAndReattach();
+    viewShowsAnySource();
     writefln("%s passed, %s failed checks", passedCount, failedChecks);
     exit(failedChecks ? 1 : 0);
 }
@@ -480,5 +481,46 @@ void viewDetachAndReattach()
             view.mediaPlayer.dispose();
             player.dispose();
         });
+    });
+}
+
+/// A view shows any source, not only a player: here a VideoFeed of frames made by hand, in two
+/// views at once, one of them mirrored; and changing from a player to it and back.
+void viewShowsAnySource()
+{
+    MediaView one, two;
+    VideoFeed feed;
+    run("media view: any source", {
+        feed = new VideoFeed;
+        one = new MediaView(feed).prefSize(200, 100);
+        two = new MediaView(feed).prefSize(100, 100).mirrored(true);
+        return cast(Widget) new Row().spacing(10).padding(20).fillHeight(false).add(one).add(two);
+    }, (Driver d) {
+        d.ui({
+            d.expect(one.videoBounds, Bounds.init, "nothing before a frame");
+            d.check(one.mediaPlayer is null, "a feed isn't a player");
+        });
+        // From another thread, as a pipeline would
+        import core.thread : Thread;
+        auto t = new Thread({ feed.submit([0xFFFF0000u, 0xFF0000FFu], 2, 1); });
+        t.start();
+        t.join();
+        d.settle();
+        d.ui({
+            d.check(abs(one.videoBounds.width - 200) < 0.5 && abs(one.videoBounds.height - 100) < 0.5,
+                    format!"2 by 1, filling 200 by 100: %s"(one.videoBounds));
+            d.check(abs(two.videoBounds.width - 100) < 0.5 && abs(two.videoBounds.height - 50) < 0.5,
+                    format!"and the other view at once, mirrored: %s"(two.videoBounds));
+            // A player instead, through either property, and back
+            auto player = new MediaPlayer(new Media("/clip.ogg"), new FakeBackend);
+            one.setMediaPlayer(player);
+            d.check(one.source is player, "mediaPlayer sets the source");
+            one.setSource(feed);
+            d.check(one.mediaPlayer is null, "and a source that isn't a player clears it");
+            player.dispose();
+            feed.clear();
+        });
+        d.settle();
+        d.ui({ d.expect(two.videoBounds, Bounds.init, "cleared: nothing shown"); });
     });
 }

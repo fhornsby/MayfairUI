@@ -4,28 +4,34 @@ import mayfair.accessibility;
 import mayfair.layout;
 import mayfair.media.backend;
 import mayfair.media.player;
+import mayfair.media.source;
 import mayfair.properties;
 import mayfair.renderers.thorvg;
 import mayfair.widgets.widget;
 
 /*
-    Shows a MediaPlayer's video: JavaFX's MediaView. It's a widget like any other, so the video is
-    laid out, clipped by what holds it, faded, moved and drawn over -- by controls laid on top,
-    or a menu -- with everything round it, in the window's own drawing.
+    Shows video: a MediaPlayer's, as JavaFX's MediaView does, or any other VideoSource's -- a
+    Camera's, from mayfair-camera, or a VideoFeed of frames the app makes itself. It's a widget
+    like any other, so the video is laid out, clipped by what holds it, faded, moved and drawn
+    over -- by controls laid on top, or a menu -- with everything round it, in the window's own
+    drawing.
 
         auto view = new MediaView(player).scaling(VideoScaling.fit);
         view.onMouseClicked((ref e) { player.status == MediaStatus.playing ? player.pause() : player.play(); });
+
+        auto preview = new MediaView(camera).mirrored(true);   // a camera, as a mirror shows you
 
     The video keeps its shape, filling as much of the view as it can and centred (`fit`, the
     default), or filling all of it and cut off at the edges (`cover`, for a tile in a grid or a
     feed), or stretched to it (`stretch`). Its natural size, until layout says otherwise, is the
     video's, a point a pixel.
 
-    The view only shows the player: taking it out of the window, moving it to another, or giving
-    it another player leaves the player playing, and disposing of the player is the app's to do.
-    While it's in a window it shows each frame the player decodes, as an image -- a copy of it,
+    The view only shows its source: taking it out of the window, moving it to another, or giving
+    it another source leaves the source going, and disposing of a player or a camera is the app's
+    to do. While it's in a window it shows each frame the source has, as an image -- a copy of it,
     made on the UI thread, which a GPU texture shared with the backend could one day save. Put
-    back, it shows the player's current frame at once.
+    back, it shows the source's current frame at once. `source` is what it shows; `mediaPlayer`
+    is the same, when that's a player, as it always was.
 
     Its style class is "media-view"; what's round the video, when it doesn't fill the view, is its
     background. To a screen reader it's an image, named by its accessibleText.
@@ -33,19 +39,27 @@ import mayfair.widgets.widget;
 class MediaView : Widget
 {
 public:
-    this(MediaPlayer player = null)
+    /// A view of `source`: a MediaPlayer, a Camera, a VideoFeed.
+    this(VideoSource source = null)
     {
         styleClass.add("media-view");
         setAccessibleRole(AccessibleRole.image);
         YGNodeSetContext(node, cast(void*) this);
         YGNodeSetMeasureFunc(node, &measureMediaView);
         watcher = new Watcher(this);
-        if (player)
-            setMediaPlayer(player);
+        if (source)
+            setSource(source);
     }
 
-    /// The player it shows.
-    mixin(declareProperty!(MediaPlayer, "mediaPlayer", "null", q{ playerChanged(); }));
+    /// What it shows.
+    mixin(declareProperty!(VideoSource, "source", "null", q{ sourceChanged(); }));
+
+    /// The player it shows, if what it shows is a player; setting one shows it.
+    mixin(declareProperty!(MediaPlayer, "mediaPlayer", "null", q{ setSource(_mediaPlayer); }));
+
+    /// Whether the picture's flipped left to right, as a mirror shows you: for a camera facing
+    /// whoever's in front of it.
+    mixin(declareProperty!(bool, "mirrored", "false", q{ invalidate(); }));
 
     /// How the video fills the view.
     mixin(declareProperty!(VideoScaling, "scaling", "VideoScaling.fit", q{ invalidate(); }));
@@ -67,14 +81,14 @@ protected:
         _clip = tvg_shape_new();
         tvg_paint_set_clip(_holder, _clip);
         _picture = null;
-        watch(_mediaPlayer);
+        watch(_source);
         frameDirty = true;
         requestUpdate();
     }
 
     override void unmounted()
     {
-        // The holder took the picture and the clip with it. The player plays on.
+        // The holder took the picture and the clip with it. The source goes on.
         _holder = _clip = _picture = null;
         watch(null);
     }
@@ -113,7 +127,9 @@ protected:
                 break;
         }
         _videoBounds = Bounds(x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
-        auto m = Tvg_Matrix(dw / shownW, 0, _videoBounds.minX, 0, dh / shownH, _videoBounds.minY, 0, 0, 1);
+        auto m = _mirrored
+            ? Tvg_Matrix(-dw / shownW, 0, _videoBounds.maxX, 0, dh / shownH, _videoBounds.minY, 0, 0, 1)
+            : Tvg_Matrix(dw / shownW, 0, _videoBounds.minX, 0, dh / shownH, _videoBounds.minY, 0, 0, 1);
         tvg_paint_set_transform(_picture, &m);
     }
 
@@ -128,7 +144,7 @@ package:
 private:
     Tvg_Paint _holder, _clip, _picture;
     Bounds _videoBounds;
-    MediaPlayer watching;
+    VideoSource watching;
     Watcher watcher;
     bool frameDirty;
     uint shownW, shownH;
@@ -146,37 +162,39 @@ private:
         }
     }
 
-    void playerChanged()
+    void sourceChanged()
     {
+        // mediaPlayer follows: the player, if it's one, and null if it's not
+        setMediaPlayer(cast(MediaPlayer) _source);
         if (_holder)
-            watch(_mediaPlayer);
+            watch(_source);
         frameDirty = true;
         requestUpdate();
     }
 
-    /// Hears of `player`'s frames from now on, and no longer of the one before.
-    void watch(MediaPlayer player) nothrow
+    /// Hears of `source`'s frames from now on, and no longer of the one before.
+    void watch(VideoSource source) nothrow
     {
         try
         {
-            if (watching is player)
+            if (watching is source)
                 return;
             if (watching)
                 watching.unwatch(watcher);
-            watching = player;
-            if (player)
-                player.watch(watcher);
+            watching = source;
+            if (source)
+                source.watch(watcher);
         }
         catch (Exception) {}
     }
 
-    /// Shows the player's current frame, or nothing if it has none.
+    /// Shows the source's current frame, or nothing if it has none.
     void showFrame()
     {
         frameDirty = false;
         if (!_holder)
             return;
-        auto frame = _mediaPlayer && !_mediaPlayer.disposed ? _mediaPlayer.currentFrame : null;
+        auto frame = _source ? _source.currentFrame : null;
         const oldW = shownW * shownPixelAspect, oldH = shownH;
         if (_picture)
             tvg_scene_remove(_holder, _picture);
@@ -212,7 +230,7 @@ private:
             data = packed.ptr;
         }
         _picture = tvg_picture_new();
-        tvg_picture_load_raw(_picture, data, w, h, TVG_COLORSPACE_ARGB8888, true); // a copy: the frame's the player's
+        tvg_picture_load_raw(_picture, data, w, h, TVG_COLORSPACE_ARGB8888, true); // a copy: the frame's the source's
         tvg_scene_add(_holder, _picture);
         shownW = w;
         shownH = h;

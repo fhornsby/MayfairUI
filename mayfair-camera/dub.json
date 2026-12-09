@@ -1,0 +1,19 @@
+{
+	"authors": [
+		"Freddie Hornsby"
+	],
+	"copyright": "Copyright © 2026, Freddie Hornsby",
+	"description": "Cameras for Mayfair: Camera, a VideoSource captured with SDL3, and CameraView to show one",
+	"license": "MIT",
+	"name": "mayfair-camera",
+	"targetType": "library",
+	"dependencies": {
+		"mayfairui:mayfair-media": {
+			"path": ".."
+		}
+	},
+	"toolchainRequirements": {
+		"frontend": ">=2.111.0",
+		"gdc": "no"
+	}
+}

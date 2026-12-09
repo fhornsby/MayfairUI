@@ -1,0 +1,17 @@
+{
+	"name": "mayfair-camera-tests",
+	"description": "Tests for Camera and CameraView: real windows, and whatever cameras the machine has",
+	"license": "MIT",
+	"targetType": "executable",
+	"dependencies": {
+		"mayfairui:mayfair-camera": {
+			"path": "../.."
+		}
+	},
+	"sourceFiles": [
+		"../../mayfair/tests/source/harness.d"
+	],
+	"stringImportPaths": [
+		"source/views"
+	]
+}

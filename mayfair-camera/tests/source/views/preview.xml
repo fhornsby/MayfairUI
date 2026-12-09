@@ -1,0 +1,4 @@
+<?import mayfair.camera?>
+<Column padding="10">
+    <CameraView id="preview" autoStart="true" scaling="cover" prefWidth="160" prefHeight="120"/>
+</Column>
