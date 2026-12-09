@@ -79,7 +79,8 @@ and adds the toolkit around them.
 - **GPU views:** `GpuView` is drawn by the app itself, with WebGPU: a 3D view, a CAD model, a
   game. It draws into a texture on the window's own GPU, which goes in the window in its place
   among the other widgets, under what's laid over it, without being copied.
-- **Layout:** rows, columns, grids, docks and flexbox (Yoga).
+- **Layout:** rows, columns, grids, docks and flexbox (Yoga), and constraints between edges,
+  solved with Cassowary (amoeba).
 - **Styling:** CSS, with variables, and `@media` rules by colour scheme and by window width
   (`min-width`, `max-width`), which come and go as the window's resized. The default theme follows
   the desktop's light or dark mode, its icon theme, where it puts the title-bar buttons, and how
@@ -392,6 +393,7 @@ Mayfair stands on a lot of other people's work.
 [FreeType](https://freetype.org) and [HarfBuzz](https://harfbuzz.github.io) set its text,
 [SheenBidi](https://github.com/Tehreer/SheenBidi) and
 [libunibreak](https://github.com/adah1972/libunibreak) handle right-to-left text and line breaks,
+[amoeba](https://github.com/starwing/amoeba) solves layout constraints,
 [litehtml](https://github.com/litehtml/litehtml) lays out HTML, [AccessKit](https://accesskit.dev)
 speaks to screen readers, [SDL](https://libsdl.org) opens the windows,
 [alacritty_terminal](https://github.com/alacritty/alacritty) runs the terminal, and

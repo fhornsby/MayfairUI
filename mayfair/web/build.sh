@@ -65,7 +65,7 @@ fi
 # The C headers ImportC reads, as dub.json's cImportPaths
 cimports="-P-I$vendor/thorvg/src/bindings/capi -P-I$vendor/wgpu-native/include -P-I$vendor/yoga
     -P-I$vendor/freetype/include -P-I$vendor/harfbuzz/src -P-I$vendor/libunibreak/src
-    -P-I$vendor/accesskit/include -P-I$vendor/sheenbidi/Headers -P-I$mayfair/bindings"
+    -P-I$vendor/accesskit/include -P-I$vendor/sheenbidi/Headers -P-I$vendor/amoeba -P-I$mayfair/bindings"
 
 objects=$here/build/obj
 rm -rf "$objects"

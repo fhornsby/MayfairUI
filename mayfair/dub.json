@@ -32,7 +32,8 @@
 		"vendor/harfbuzz/src",
 		"vendor/libunibreak/src",
 		"vendor/accesskit/include",
-		"vendor/sheenbidi/Headers"
+		"vendor/sheenbidi/Headers",
+		"vendor/amoeba"
 	],
 	"lflags": [
 		"$PACKAGE_DIR/vendor/build/thorvg/src/libthorvg-1.a",

@@ -109,6 +109,7 @@ EOF
     licence HarfBuzz "Text shaping. MIT (\"Old MIT\")." vendor/harfbuzz/COPYING
     licence libunibreak "Line and word breaking. zlib." vendor/libunibreak/LICENCE
     licence SheenBidi "The Unicode bidirectional algorithm. Apache-2.0." vendor/sheenbidi/LICENSE
+    licence amoeba "Cassowary constraint solving, for ConstraintLayout. MIT." vendor/amoeba/LICENSE
     licence litehtml "HTML and CSS layout, for LiteWebView. BSD-3-Clause." vendor/litehtml/LICENSE
     licence Gumbo "The HTML parser inside litehtml. Apache-2.0." vendor/litehtml/src/gumbo/LICENSE
     cat <<'EOF'

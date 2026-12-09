@@ -529,18 +529,36 @@ Widget layoutPage(Report report)
     foreach (c; 0 .. 3)
         keypad.column(c).prefSize(48);
 
+    // ConstraintLayout: a dialog, said as constraints between its parts
+    auto dialog = new ConstraintLayout().constraints("width >= 420; height >= 180; save.width == cancel.width @strong");
+    dialog.style("background-colour: var(--field); background-radius: 8;");
+    auto title = new Label("Save changes?").style("font-weight: bold;");
+    title.id = "title";
+    auto save = new Button("Save").defaultButton(true).onAction({ report("Saved"); });
+    save.id = "save";
+    auto cancel = new Button("Cancel").onAction({ report("Cancelled"); });
+    cancel.id = "cancel";
+    dialog.add(title, "left == 16; top == 16")
+          .add(new Label("Each part's edges are tied to the others' and the dialog's: the buttons to its bottom right "
+                         ~ "corner, this text between its sides, below the title.").wrapText(true),
+               "left == title.left; top == title.bottom + 8; right == parent.right - 16")
+          .add(save, "right == parent.right - 16; bottom == parent.bottom - 16")
+          .add(cancel, "right == save.left - 8; top == save.top");
+
     // Row and Column
     auto rows = new Column().spacing(6)
         .add(row(new Button("One"), new Button("Two"), new Button("Three")))
         .add(new Row().spacing(6).add(new Button("Grows").grow(1).maxWidth(float.infinity)).add(new Button("Fixed")));
 
     return page("Layout", "Row and Column lay their children out along a line, with flexbox underneath. Stack "
-                ~ "puts them one on another, Dock round the edges, and Grid in rows and columns that line up.")
+                ~ "puts them one on another, Dock round the edges, and Grid in rows and columns that line up. "
+                ~ "ConstraintLayout places each where constraints between them say, solved with Cassowary.")
         .add(section("Row and Column", rows))
         .add(section("Stack: a badge on an icon, and a spinner over content", row(inbox, loading)))
         .add(section("Dock", window))
         .add(section("Grid: a form", form))
-        .add(section("Grid: spans", keypad));
+        .add(section("Grid: spans", keypad))
+        .add(section("ConstraintLayout", dialog));
 }
 
 Widget tabsPage(Report report)
