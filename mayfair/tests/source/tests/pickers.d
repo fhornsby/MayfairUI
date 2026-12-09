@@ -100,3 +100,72 @@ void datePicker()
         });
     });
 }
+
+/// A colour chooser: a press on the wheel's edge chooses that hue at full strength, a drag goes
+/// on from there, and the arrow keys nudge it; a click on an empty swatch keeps the colour and on
+/// a kept one chooses it; and a colour picker drops a chooser down whose colour is the picker's.
+void colourChooser()
+{
+    ColourChooser chooser;
+    ColourPicker picker;
+    run("pickers: colour chooser", {
+        auto root = new Row().spacing(20).padding(10);
+        chooser = new ColourChooser(Colour(0, 0, 255));
+        picker = new ColourPicker(Colour(220, 38, 38));
+        root.add(chooser).add(new Column().fillWidth(false).add(picker));
+        return cast(Widget) root;
+    }, (Driver d) {
+        Bounds b;
+        d.ui({
+            d.expect(chooser.hex, "#0000FF");
+            b = chooser.wheel.boundsInScene;
+        });
+        const r = (b.width < b.height ? b.width : b.height) / 2;
+        // The right-hand edge is red, at full strength, at the brightness the slider has
+        d.click(b.centreX + r - 1, b.centreY);
+        d.ui({
+            d.check(chooser.wheel.saturation > 0.97, "the edge is full strength");
+            d.check(chooser.colour.r > 245 && chooser.colour.g < 10 && chooser.colour.b < 10,
+                    "and red: " ~ chooser.hex);
+        });
+        // Dragged into the middle: white
+        d.press(b.centreX + r - 1, b.centreY);
+        d.move(b.centreX + r / 2, b.centreY);
+        d.move(b.centreX, b.centreY);
+        d.release(b.centreX, b.centreY);
+        d.ui({ d.expect(chooser.hex, "#FFFFFF", "dragged to the middle, white"); });
+        d.key(SDL_Keycode.SDLK_UP, SDL_Keymod.KMOD_SHIFT);
+        d.ui({
+            d.check(chooser.wheel.saturation > 0.09 && chooser.wheel.hue > 80 && chooser.wheel.hue < 100,
+                    "Shift+Up nudges it up, towards chartreuse");
+            d.check(chooser.wheel.isFocusOwner, "the wheel took focus as it was pressed");
+        });
+
+        Widget[] swatches;
+        void collect(Widget w)
+        {
+            if (w.styleClass.contains("swatch"))
+                swatches ~= w;
+            foreach (c; w.children)
+                collect(c);
+        }
+        d.ui({ collect(chooser); d.expect(swatches.length, 20, "twenty swatches"); });
+        Colour kept;
+        d.ui({ kept = chooser.colour; });
+        d.click(swatches[3]);
+        d.ui({ d.expect(chooser.swatches, [kept], "an empty swatch keeps the colour, in the first empty one"); });
+        d.ui({ chooser.setColour(Colour(1, 2, 3)); });
+        d.click(swatches[0]);
+        d.ui({ d.expect(chooser.colour, kept, "and a kept one chooses it again"); });
+
+        d.click(picker);
+        d.ui({
+            d.check(picker.showing, "a click drops the chooser down");
+            d.expect(picker.chooser.hex, "#DC2626", "on the picker's colour");
+            picker.chooser.wheel.setHue(220);
+        });
+        d.ui({ d.check(picker.colour.b > picker.colour.r, "the picker's colour changes as it's chosen"); });
+        d.key(SDL_Keycode.SDLK_ESCAPE);
+        d.ui({ d.check(!picker.showing, "Escape puts it away"); });
+    });
+}

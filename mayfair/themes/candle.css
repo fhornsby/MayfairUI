@@ -140,7 +140,7 @@
     run parallel to its. What's round -- radio buttons, slider thumbs, the traffic lights -- stays
     round, and a check box's small box keeps its 4.
 */
-.button, .toggle-button {
+.button, .toggle-button, .colour-picker {
     background-radius: 8, 6; /* the focus ring, 2 outside the face */
 }
 

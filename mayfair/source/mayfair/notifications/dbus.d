@@ -1,7 +1,8 @@
 module mayfair.notifications.dbus;
 
 /*
-    Just enough of libdbus for notifications, and for hearing the desktop go light or dark (see
+    Just enough of libdbus for notifications, for picking a colour off the screen (see
+    mayfair.desktop.colourpick), and for hearing the desktop go light or dark (see
     mayfair.windowing.themewatch): a connection to the session bus, method calls built
     argument by argument, and the signals that come back. libdbus is opened when it's first needed,
     as SDL opens it, and libwayland-client is opened for the Wayland backend: so it's no
@@ -38,6 +39,8 @@ enum : int
     typeInt32 = 'i',
     typeUint32 = 'u',
     typeString = 's',
+    typeObjectPath = 'o',
+    typeDouble = 'd',
     typeArray = 'a',
     typeVariant = 'v',
     typeStruct = 'r',
@@ -65,6 +68,7 @@ extern (C) nothrow @nogc:
     DBusMessage* function(const(char)*, const(char)*, const(char)*, const(char)*) message_new_method_call;
     void function(DBusMessage*) message_unref;
     uint function(DBusMessage*, const(char)*, const(char)*) message_is_signal;
+    const(char)* function(DBusMessage*) message_get_path;
     uint function(DBusMessage*, DBusError*, int, ...) message_get_args;
     void function(DBusMessage*, DBusMessageIter*) message_iter_init_append;
     uint function(DBusMessageIter*, int, const(void)*) message_iter_append_basic;

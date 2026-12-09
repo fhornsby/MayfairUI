@@ -823,6 +823,128 @@
     background-colour: var(--prompt-text);
 }
 
+/*
+    Colour choosers, as macOS's Colours panel has them: the wheel, a slider along a gradient for
+    the brightness (and the opacity, over a checkerboard), the colour in a well with the
+    eyedropper and its hex code beside it, and a row of small swatches kept for later.
+*/
+.colour-chooser {
+    gap: 12;
+    min-width: 236;
+}
+
+.colour-wheel {
+    width: 200;
+    height: 200;
+}
+
+.colour-wheel:focus-visible {
+    border-colour: var(--focus);
+    border-width: 2;
+    border-insets: -3;
+    border-radius: 1em;
+}
+
+.colour-slider > .track, .colour-slider > .fill {
+    background-colour: transparent;
+}
+
+.colour-slider > .thumb {
+    --edge: #00000040;
+    --field: #ffffff;
+}
+
+.colour-row {
+    gap: 8;
+}
+
+.colour-well {
+    width: 36;
+    height: 36;
+    background-radius: 8;
+    border-colour: var(--field-border);
+    border-width: 1;
+    border-radius: 8;
+}
+
+.eyedropper {
+    --face: transparent;
+    padding: 8;
+    background-radius: 1em, 1em;
+}
+
+.eyedropper:hover {
+    --face: var(--row-hover);
+}
+
+.colour-chooser .hex {
+    width: 104;
+}
+
+.swatches {
+    column-gap: 4;
+    row-gap: 4;
+}
+
+.swatch {
+    --edge: var(--field-border);
+    padding: 1;
+    background-colour: var(--edge), var(--field);
+    background-insets: 0, 1;
+    background-radius: 4, 3;
+}
+
+.swatch:hover {
+    --edge: var(--field-hover-border);
+}
+
+.swatch:focus-visible {
+    --edge: var(--focus);
+}
+
+.swatch > .chip {
+    width: 16;
+    height: 14;
+    background-radius: 3;
+}
+
+/* A colour picker: a button with the colour on it */
+.colour-picker {
+    --face: var(--base);
+    background-colour: transparent, var(--face);
+    background-insets: -2, 0;
+    background-radius: 10, 8;
+    padding: 6;
+    graphic-text-gap: 8;
+    colour: var(--text);
+    transition: background-colour 150ms ease-out;
+}
+
+.colour-picker:hover, .colour-picker:showing {
+    --face: var(--hover-base);
+}
+
+.colour-picker:focus-visible {
+    background-colour: var(--focus), var(--face);
+}
+
+.colour-picker:disabled {
+    opacity: 0.4;
+}
+
+.colour-picker > .chip {
+    width: 32;
+    height: 20;
+    background-radius: 4;
+    border-colour: #00000026;
+    border-width: 1;
+    border-radius: 4;
+}
+
+.colour-picker-popup {
+    padding: 14;
+}
+
 .dialog {
     min-width: 320;
     max-width: 480;

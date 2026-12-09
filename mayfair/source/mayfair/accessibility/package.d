@@ -60,6 +60,7 @@ enum AccessibleRole
     treeItem,          /// One of a tree's items; its depth goes in AccessibleNode.level, whether it's open in expanded
     document,          /// A page of formatted text to read, such as a LiteWebView's, named by its title
     terminal,          /// A terminal emulator's screen, its text in AccessibleNode.value
+    colourWell,        /// A colour to choose, or the place it's chosen in; the colour goes in AccessibleNode.value
 }
 
 /// Something assistive technology can ask a widget to do. JavaFX's AccessibleAction.
@@ -322,6 +323,7 @@ package(mayfair) accesskit_role toAccessKit(AccessibleRole role) nothrow @nogc
         case AccessibleRole.button:            return ACCESSKIT_ROLE_BUTTON;
         case AccessibleRole.toggleButton:      return ACCESSKIT_ROLE_BUTTON; // a button with a toggled state is one
         case AccessibleRole.switch_:           return ACCESSKIT_ROLE_SWITCH;
+        case AccessibleRole.colourWell:        return ACCESSKIT_ROLE_COLOR_WELL;
         case AccessibleRole.checkBox:          return ACCESSKIT_ROLE_CHECK_BOX;
         case AccessibleRole.radioButton:       return ACCESSKIT_ROLE_RADIO_BUTTON;
         case AccessibleRole.label:             return ACCESSKIT_ROLE_LABEL;

@@ -261,10 +261,23 @@ Widget pickersPage(Report report)
     due.dateProperty.addListener((Date was, Date now) { report("Due: " ~ DatePicker.written(now)); });
     auto iso = new DatePicker().formatter((Date d) => d.toISOExtString);
 
+    auto chooser = new ColourChooser(Colour(0, 122, 255));
+    chooser.setSwatches([Colour(255, 59, 48), Colour(255, 149, 0), Colour(255, 204, 0), Colour(52, 199, 89),
+                         Colour(0, 122, 255), Colour(175, 82, 222)]);
+    chooser.colourProperty.addListener((Colour was, Colour now) { report("Colour: " ~ ColourChooser.hexOf(now)); });
+    auto ink = new ColourPicker(Colour(220, 38, 38), "Ink");
+    ink.colourProperty.addListener((Colour was, Colour now) { report("Ink: " ~ ColourChooser.hexOf(now)); });
+    auto highlight = new ColourPicker(Colour(255, 204, 0, 128), "Highlight");
+    highlight.chooser.setShowAlpha(true);
+
     return page("Pickers", "A calendar shows a month at a time to pick a day from: the arrow keys move a day or a "
-                ~ "week, Page Up and Down a month. A date picker drops one down from a field.")
+                ~ "week, Page Up and Down a month. A date picker drops one down from a field. A colour chooser has "
+                ~ "a wheel, brightness and opacity, an eyedropper and swatches kept for later; a colour picker drops "
+                ~ "one down from a button.")
         .add(section("Calendar", calendar))
-        .add(section("Date pickers", row(new Label("Due"), due, new Label("ISO 8601"), iso)));
+        .add(section("Date pickers", row(new Label("Due"), due, new Label("ISO 8601"), iso)))
+        .add(section("Colour chooser", new Row().add(chooser)))
+        .add(section("Colour pickers", row(ink, highlight)));
 }
 
 Widget imagesPage()

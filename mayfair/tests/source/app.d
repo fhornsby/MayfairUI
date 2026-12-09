@@ -64,6 +64,7 @@ void main(string[] args)
     tests.toggles.switches();
     tests.pickers.calendar();
     tests.pickers.datePicker();
+    tests.pickers.colourChooser();
     tests.toggles.toggleButtons();
     tests.controls.sliders();
     tests.controls.progressBars();

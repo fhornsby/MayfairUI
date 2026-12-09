@@ -18,6 +18,7 @@ public import mayfair.widgets.textview;
 public import mayfair.widgets.slider;
 public import mayfair.widgets.calendar;
 public import mayfair.widgets.datepicker;
+public import mayfair.widgets.colourchooser;
 public import mayfair.widgets.progressbar;
 public import mayfair.widgets.imageview;
 public import mayfair.widgets.icon;
