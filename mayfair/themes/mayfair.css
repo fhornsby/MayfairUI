@@ -665,7 +665,7 @@
     --face: var(--pressed-base);
 }
 
-.combo-box {
+.combo-box, .date-picker {
     --face: var(--field);
     background-colour: var(--field-border), var(--face);
     background-insets: 0, 1;
@@ -676,11 +676,11 @@
     transition: background-colour 150ms ease-out;
 }
 
-.combo-box:hover {
+.combo-box:hover, .date-picker:hover {
     background-colour: var(--field-hover-border), var(--face);
 }
 
-.combo-box:showing, .combo-box:focus-visible {
+.combo-box:showing, .combo-box:focus-visible, .date-picker:showing, .date-picker:focus-visible {
     background-colour: var(--focus), var(--face);
     background-insets: 0, 2;
 }
@@ -689,8 +689,138 @@
     colour: var(--prompt-text);
 }
 
-.combo-box:disabled {
+.combo-box:disabled, .date-picker:disabled {
     opacity: 0.4;
+}
+
+/* A date picker is a drop-down, with a calendar at its right where the arrow would be */
+.date-picker > .arrow {
+    icon-colour: var(--prompt-text);
+}
+
+.date-picker-popup {
+    padding: 8;
+}
+
+/*
+    Calendars, as GNOME Calendar's sidebar has them: the month and the year with arrows either
+    side, the days in round cells, today filled with the accent, the day chosen in a lighter
+    circle, its week a band behind, and the week numbers in small grey tiles down the side.
+*/
+.calendar {
+    gap: 6;
+    min-width: 280;
+}
+
+.calendar > .header {
+    gap: 12;
+}
+
+.calendar > .header > .month > .title {
+    min-width: 96;
+}
+
+.calendar > .header > .year > .title {
+    min-width: 44;
+}
+
+.calendar > .header .title {
+    font-weight: bold;
+}
+
+.calendar > .header .button {
+    --face: transparent;
+    padding: 6;
+    background-radius: 1em, 1em;
+}
+
+.calendar > .header .button:hover {
+    --face: var(--row-hover);
+}
+
+.calendar > .header .button:armed {
+    --face: var(--row-selected);
+}
+
+.calendar > .days {
+    column-gap: 2;
+    row-gap: 2;
+}
+
+.calendar .weekday {
+    colour: var(--prompt-text);
+    font-size: 12px;
+    font-weight: bold;
+    padding: 4 0;
+}
+
+.calendar .week-number {
+    colour: var(--prompt-text);
+    font-size: 11px;
+    min-width: 22;
+    padding: 3 2;
+    margin: 0 6 0 0;
+    background-colour: var(--row-hover);
+    background-radius: 5;
+}
+
+.calendar .selected-week {
+    background-colour: var(--row-selected);
+    background-radius: 8;
+}
+
+.calendar .day {
+    --face: transparent;
+    min-width: 32;
+    min-height: 32;
+    padding: 2;
+    graphic-text-gap: 1;
+    colour: var(--text);
+    background-colour: transparent, var(--face);
+    background-insets: -2, 0;
+    background-radius: 1em, 1em;
+    transition: background-colour 150ms ease-out;
+}
+
+.calendar .day:hover {
+    --face: var(--row-hover);
+}
+
+.calendar .day:selected {
+    --face: var(--selected-base);
+}
+
+.calendar .day:other-month {
+    colour: var(--prompt-text);
+}
+
+.calendar .day:today, .calendar .day:today:selected {
+    --face: var(--accent);
+    colour: var(--mark);
+    font-weight: bold;
+}
+
+.calendar .day:focus-visible {
+    background-colour: var(--focus), var(--face);
+    background-insets: -2, 1;
+}
+
+.calendar .day > .dot {
+    width: 4;
+    height: 4;
+    background-radius: 2;
+}
+
+.calendar .day:marked > .dot {
+    background-colour: var(--text);
+}
+
+.calendar .day:today:marked > .dot {
+    background-colour: var(--mark);
+}
+
+.calendar .day:other-month:marked > .dot {
+    background-colour: var(--prompt-text);
 }
 
 .dialog {

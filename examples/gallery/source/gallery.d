@@ -25,6 +25,7 @@ Dock buildGallery(string start = null)
         Page("Toggles", "object-select-symbolic", togglesPage(&report)),
         Page("Text", "format-text-bold-symbolic", textPage(&report)),
         Page("Sliders & progress", "media-playlist-shuffle-symbolic", rangePage(&report)),
+        Page("Pickers", "x-office-calendar-symbolic", pickersPage(&report)),
         Page("Images & icons", "image-x-generic-symbolic", imagesPage()),
         Page("Animation", "media-playback-start-symbolic", animationPage(&report)),
         Page("Canvas", "applications-graphics-symbolic", canvasPage(&report)),
@@ -233,6 +234,37 @@ Widget rangePage(Report report)
             .add(row(progress))))
         .add(section("Snapping to ticks, and vertical", row(snapping, volume)))
         .add(section("Indeterminate", row(new ProgressBar().prefWidth(280))));
+}
+
+Widget pickersPage(Report report)
+{
+    import std.datetime.date : Date;
+    import std.datetime.systime : Clock;
+    const today = cast(Date) Clock.currTime;
+    auto calendar = new Calendar();
+    // A dot under the days with something on: here, every Friday of the month showing
+    void markFridays(Date first)
+    {
+        import std.datetime.date : DayOfWeek;
+        import core.time : days;
+        Date[] fridays;
+        for (auto d = first; d.month == first.month; d += 1.days)
+            if (d.dayOfWeek == DayOfWeek.fri)
+                fridays ~= d;
+        calendar.setMarkedDates(fridays);
+    }
+    markFridays(calendar.shownMonth);
+    calendar.shownMonthProperty.addListener((Date was, Date now) { markFridays(now); });
+    calendar.dateProperty.addListener((Date was, Date now) { report("Day: " ~ DatePicker.written(now)); });
+
+    auto due = new DatePicker(Date(today.year, 12, 24));
+    due.dateProperty.addListener((Date was, Date now) { report("Due: " ~ DatePicker.written(now)); });
+    auto iso = new DatePicker().formatter((Date d) => d.toISOExtString);
+
+    return page("Pickers", "A calendar shows a month at a time to pick a day from: the arrow keys move a day or a "
+                ~ "week, Page Up and Down a month. A date picker drops one down from a field.")
+        .add(section("Calendar", calendar))
+        .add(section("Date pickers", row(new Label("Due"), due, new Label("ISO 8601"), iso)));
 }
 
 Widget imagesPage()

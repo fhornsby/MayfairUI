@@ -149,7 +149,7 @@
     border-radius: 6;
 }
 
-.combo-box {
+.combo-box, .date-picker {
     background-radius: 6, 5;
 }
 
@@ -272,3 +272,12 @@
     width: 22;
 }
 
+
+/* A calendar's chosen day: a white circle on its week's grey band, as macOS picks out a day */
+.calendar .day:selected {
+    --face: var(--base);
+}
+
+.calendar .day:today:selected {
+    --face: var(--accent);
+}

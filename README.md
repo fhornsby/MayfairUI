@@ -66,7 +66,7 @@ Mayfair builds on other people's libraries for drawing, layout and text (see [Th
 and adds the toolkit around them.
 
 - **Widgets:** buttons, check boxes, toggles, switches, text fields and areas, password fields, sliders,
-  progress bars, combo boxes, menus, dialogs, tabs, list, tree and table views (virtualised, so
+  progress bars, combo boxes, a calendar and a date picker, menus, dialogs, tabs, list, tree and table views (virtualised, so
   they scale to large data), a navigation sidebar, a scroll pane, a split pane, a canvas, images, icons, Lottie
   animations, and LiteWebView for simple HTML.
 - **Narrow windows:** `DynamicSidebar` keeps a sidebar beside the page while there's room, and
