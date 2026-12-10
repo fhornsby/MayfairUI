@@ -199,7 +199,18 @@ protected:
     {
         float sw, sh;
         measureSidebar(sw, sh);
-        const collapse = width < collapseWidth();
+        /*
+            Tucked away, it comes back only once there's room for what it needed while it was out.
+            What's beside it can need less with it tucked away -- an app that moves the sidebar's
+            heading into the title bar while it's out, say, and out of it while it's not -- and
+            between the two it would be put away and brought back every frame.
+        */
+        float threshold = collapseWidth();
+        if (!_collapsed)
+            _neededOut = threshold;
+        else if (_neededOut > threshold)
+            threshold = _neededOut;
+        const collapse = width < threshold;
         if (collapse != _collapsed && collapse != _wantCollapsed)
         {
             // Said in the update, where listeners can run; laid out as it will be from now
@@ -274,6 +285,7 @@ private:
     float _sidebarWidth = 0;    // as last measured while it showed
     bool _sidebarShown;         // out over the page, while collapsed
     bool _wantCollapsed;        // what arrange() found, for update() to say
+    float _neededOut = 0;       // the width it collapsed below, as last worked out while it wasn't
     bool _reordering;           // taking parts out to put them back in draw order
 
     // Puts `now` in place of `shown`, and everything in draw order: the content, the shadow over
