@@ -7,6 +7,7 @@ import mayfair.widgets.scene : Scene;
 import mayfair.windowing.backend;
 import mayfair.windowing.wayland.blur : BackgroundBlur;
 import mayfair.windowing.wayland.decorations : compositorDecorates;
+import mayfair.windowing.wayland.frame : ShadowFrame;
 import mayfair.windowing.wayland.toplevel : TileWatcher, WindowMover;
 import mayfair.windowing.wayland.dragout : WaylandDragOut;
 import mayfair.dragout : DragOut;
@@ -86,12 +87,15 @@ nothrow @nogc:
               mover.pointerVersion >= 5 ? "scroll sources and lifts said".ptr : "scrolls told from their amounts".ptr);
         blur.open(display, SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, null));
         trace("blur  %s", blur.available ? "the compositor's, behind backdrop-blur".ptr : "none".ptr);
+        if (ownFrame)
+            trace("frame %s", shadow.open(display) ? "told the compositor, inside the shadow".ptr : "can't be told".ptr);
         watchTiling();
     }
 
     void close()
     {
         blur.close();
+        shadow.close();
         watchTiling(); // so close() doesn't write to a toplevel that's been replaced
         tiles.close(); // before the window, and its xdg_toplevel, go
         mover.close(); // before the window, and SDL's connection, go
@@ -111,6 +115,9 @@ nothrow @nogc:
         mover.dispatch();
         blur.dispatch();
         watchTiling(); // still the window's xdg_toplevel?
+        // SDL or libdecor may have set the window's geometry to the whole window, answering
+        // the compositor: set again, before the frame that answer goes with
+        shadow.refresh(window, tiles.configures);
     }
 
     bool knowsPosition() { return false; }
@@ -119,6 +126,15 @@ nothrow @nogc:
     {
         watchTiling();
         return tiles.tiled;
+    }
+
+    void frame(int margin, int inputMargin, bool flat)
+    {
+        if (!ownFrame)
+            return;
+        this.margin = margin;
+        tiles.margin(margin);
+        shadow.set(window, flat ? 0 : margin, flat ? 0 : inputMargin);
     }
 
     bool movesByDrag() { return ownFrame && mover.available; }
@@ -147,6 +163,8 @@ private:
     TileWatcher tiles;   // whether the window's snapped to an edge, for its frame to go flat
     WindowMover mover;   // what scrolls are from; and moves the window by Mayfair's title bar, once a press turns into a drag
     BackgroundBlur blur; // the compositor's blur behind widgets with backdrop-blur
+    ShadowFrame shadow;  // where the window is inside its shadow, for the compositor
+    int margin;          // the shadow's, round the window, when it's not maximised or tiled
     WaylandDragOut drags; // dragging out, once a drag first leaves the window
 
     /*
@@ -166,7 +184,10 @@ private:
             trace("tiles the window's xdg_toplevel was replaced");
         }
         if (toplevel && !tiles.watching)
+        {
             trace("tiles %s", tiles.open(toplevel) ? "watched, for a flat frame when tiled".ptr : "can't be watched".ptr);
+            tiles.margin(margin);
+        }
     }
 }
 

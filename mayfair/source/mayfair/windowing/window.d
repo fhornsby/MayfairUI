@@ -1033,11 +1033,22 @@ package(mayfair):
     void applyFrame() {
         if (!drawsDecorations)
             return;
-        const flat = backend.tiled()
-                  || (SDL_GetWindowFlags(sdl) & (SDL_WindowFlags.SDL_WINDOW_MAXIMIZED | SDL_WindowFlags.SDL_WINDOW_FULLSCREEN)) != 0;
+        const flat = frameIsFlat();
         _scene.setFrame(flat ? 0 : Theme.window_margin, flat ? 0 : Theme.window_radius);
         needsLayout = true;
         updateShape(flat);
+        tellFrame(flat);
+    }
+
+    bool frameIsFlat() nothrow @nogc {
+        return backend.tiled()
+            || (SDL_GetWindowFlags(sdl) & (SDL_WindowFlags.SDL_WINDOW_MAXIMIZED | SDL_WindowFlags.SDL_WINDOW_FULLSCREEN)) != 0;
+    }
+
+    // Tells the window system where the window is inside the frame's margin (see WindowBackend.frame)
+    void tellFrame(bool flat) nothrow @nogc {
+        if (drawsDecorations && backend)
+            backend.frame(toWindow(Theme.window_margin), toWindow(Theme.window_margin - Theme.window_resize_band), flat);
     }
 
     void updateShape(bool flat) {
@@ -1126,6 +1137,9 @@ package(mayfair):
         const minHeight = orDefault(_minHeight, cast(int) Theme.window_min_height, _openHeight);
         SDL_SetWindowMinimumSize(sdl, limit(minWidth), limit(minHeight));
         SDL_SetWindowMaximumSize(sdl, limit(_maxWidth), limit(_maxHeight));
+        // Which SDL gives the window system as the whole window's, margin and all
+        if (backend)
+            tellFrame(frameIsFlat());
     }
 
     // Notes the window's size, as it's resized, maximised or restored (see restoredWidth)

@@ -88,6 +88,15 @@ nothrow @nogc:
     bool tiled();
 
     /*
+        Where the window is, inside the margin its shadow's drawn in, while Mayfair draws its
+        frame: `margin` in from each edge of SDL's window, in SDL's coordinates, and what takes
+        presses `inputMargin` in. `flat` when the window fills the margin, being maximised,
+        fullscreen or tiled. Told to the window system where it can be told: on Wayland, so it
+        places the window by what's seen of it, and presses on the shadow go to what's under it.
+    */
+    void frame(int margin, int inputMargin, bool flat);
+
+    /*
         Whether a press on Mayfair's title bar comes to the app, and the move starts only once
         it's a drag, with beginMove(): then a double click can be told from one. If not, SDL's
         hit test hands the press to the window system, which moves the window from it.
@@ -189,6 +198,7 @@ nothrow @nogc:
     void dispatch() {}
     bool knowsPosition() { return true; }
     bool tiled() { return false; }
+    void frame(int, int, bool) {}
     bool movesByDrag() { return false; }
     bool beginMove() { return false; }
     bool blurs() { return false; }

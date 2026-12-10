@@ -304,6 +304,11 @@ package(mayfair.windowing.wayland):
     The events arrive as SDL reads the connection, on the main thread. Every window's xdg_toplevel
     shares the one table, so each is told apart by the proxy the event comes with, in a table of
     the module's: SDL's listeners are all the same table too, but that's SDL's business.
+
+    Being in front, it also hands SDL the size the compositor asks for with the shadow's margin
+    added on. The compositor asks for the size of the window it sees, its geometry (see
+    ShadowFrame), which is inside the margin; SDL's window is the whole of it. GTK adds its shadow
+    the same way. Not while the window's maximised, fullscreen or tiled, when there's no margin.
 */
 struct TileWatcher
 {
@@ -384,6 +389,17 @@ struct TileWatcher
     /// Whether it's watching a window.
     bool watching() const nothrow @nogc { return mine !is null; }
 
+    /// The margin round the window, in its own coordinates, to add on each side of the size the
+    /// compositor asks for, when the window's not maximised, fullscreen or tiled.
+    void margin(int m) nothrow @nogc
+    {
+        if (auto w = mine)
+            w.margin = m;
+    }
+
+    /// The times the compositor's configured the window, which SDL and libdecor answer.
+    uint configures() const nothrow @nogc { return mine ? mine.configures : 0; }
+
     /// The xdg_toplevel it's watching, if it is.
     const(void)* watched() const nothrow @nogc { return mine ? mine.toplevel : null; }
 
@@ -423,6 +439,8 @@ struct Watch
     void* toplevel;
     const(ToplevelListener)* sdlListener;
     bool tiled;
+    int margin;      // added on each side of what the compositor asks for, when there's a margin
+    uint configures; // counted
     uint generation; // counts its clearings, so a watcher can tell it's no longer its own
 
     void clear() nothrow @nogc
@@ -430,6 +448,7 @@ struct Watch
         toplevel = null;
         sdlListener = null;
         tiled = false;
+        margin = 0;
         generation++;
     }
 }
@@ -448,15 +467,27 @@ static immutable ownListener = ToplevelListener(&forwardConfigure, &forwardClose
 
 extern (C) void forwardConfigure(void* data, void* toplevel, int width, int height, WlArray* states) nothrow @nogc
 {
-    // xdg_toplevel.state's tiled_left, tiled_right, tiled_top and tiled_bottom (version 2)
-    enum tiledLeft = 5, tiledBottom = 8;
-    bool tiled;
+    // xdg_toplevel.state's maximized and fullscreen; and tiled_left, tiled_right, tiled_top and
+    // tiled_bottom (version 2)
+    enum maximized = 1, fullscreen = 2, tiledLeft = 5, tiledBottom = 8;
+    bool tiled, filled;
     if (states)
         foreach (s; (cast(const(uint)*) states.data)[0 .. states.size / uint.sizeof])
+        {
             if (s >= tiledLeft && s <= tiledBottom)
                 tiled = true;
+            if (s == maximized || s == fullscreen)
+                filled = true;
+        }
     auto w = watchOf(toplevel);
     w.tiled = tiled;
+    w.configures++;
+    // 0 by 0 is for the window to choose, and SDL's choice has the margin in already
+    if (!tiled && !filled && width > 0 && height > 0)
+    {
+        width += 2 * w.margin;
+        height += 2 * w.margin;
+    }
     w.sdlListener.configure(data, toplevel, width, height, states);
 }
 
@@ -467,12 +498,49 @@ extern (C) void forwardClose(void* data, void* toplevel) nothrow @nogc
 
 extern (C) void forwardConfigureBounds(void* data, void* toplevel, int width, int height) nothrow @nogc
 {
-    watchOf(toplevel).sdlListener.configureBounds(data, toplevel, width, height);
+    // The most the window's geometry can be: the margin can go beyond it
+    auto w = watchOf(toplevel);
+    if (width > 0 && height > 0)
+    {
+        width += 2 * w.margin;
+        height += 2 * w.margin;
+    }
+    w.sdlListener.configureBounds(data, toplevel, width, height);
 }
 
 extern (C) void forwardWmCapabilities(void* data, void* toplevel, WlArray* capabilities) nothrow @nogc
 {
     watchOf(toplevel).sdlListener.wmCapabilities(data, toplevel, capabilities);
+}
+
+version (unittest)
+{
+    __gshared int[2] heard; // what was handed on, as SDL's configure would hear it
+    extern (C) void hear(void*, void*, int width, int height, WlArray*) nothrow @nogc { heard = [width, height]; }
+    static immutable listening = ToplevelListener(&hear, null, null, null);
+}
+
+unittest {
+    // The compositor asks for a size inside the shadow: the margin's added on as it's handed to
+    // SDL, unless the window's to be maximised, fullscreen or tiled, or it's left to the window
+    int proxy; // stands in for the xdg_toplevel
+    auto w = &watches[$ - 1];
+    w.toplevel = &proxy;
+    w.sdlListener = &listening;
+    w.margin = 32;
+    scope (exit) w.clear();
+    forwardConfigure(null, &proxy, 800, 600, null);
+    assert(heard == [864, 664]);
+    forwardConfigure(null, &proxy, 0, 0, null);
+    assert(heard == [0, 0], "the window's own choice has the margin in already");
+    foreach (state; [1u, 2u, 5u, 8u]) // maximised, fullscreen, tiled left, tiled bottom
+    {
+        uint[2] states = [4u /* activated */, state];
+        auto array = WlArray(states.sizeof, states.sizeof, states.ptr);
+        forwardConfigure(null, &proxy, 1920, 1080, &array);
+        assert(heard == [1920, 1080]);
+    }
+    assert(w.configures == 6);
 }
 
 unittest {
