@@ -2,7 +2,7 @@
     A hello world for the Candle desktop, the Mayfair twin of the Laurel app template
     (LaurelAvaloniaTemplate): the look of Dossier and Candle Settings, with the traffic lights at
     the top right and light and dark following the desktop, and a sidebar of frosted glass where
-    Candle blurs what's behind the window, running up behind the title bar as macOS's do. Where nothing blurs -- Translucency off in Candle Settings, or a
+    Candle blurs what's behind the window, running up behind the title bar. Where nothing blurs -- Translucency off in Candle Settings, or a
     desktop that doesn't offer blur over ext-background-effect-v1 -- it's an ordinary opaque
     window, and it goes from one to the other as it runs.
 

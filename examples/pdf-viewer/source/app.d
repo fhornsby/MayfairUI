@@ -1,5 +1,5 @@
 /*
-    A PDF viewer and editor, in the manner of the one macOS comes with: pages down the side -- or
+    A PDF viewer and editor, in the Candle apps' manner: pages down the side -- or
     the contents, the highlights and notes, a search's results, bookmarks -- and the document in
     the middle, scrolled, zoomed, searched, its text selected and copied, its links followed.
 

@@ -1,6 +1,6 @@
 # PDF Viewer
 
-A PDF viewer and editor built with Mayfair, modelled on Preview, the one macOS comes with. It's
+A PDF viewer and editor built with Mayfair, in the Candle theme. It's
 built with [mayfair-pdf](../../mayfair-pdf), which reads and writes PDFs with PDFium. The build
 downloads PDFium the first time.
 

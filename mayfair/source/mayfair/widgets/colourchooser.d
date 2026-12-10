@@ -23,7 +23,7 @@ import mayfair.widgets.textfield;
 import mayfair.widgets.widget;
 
 /*
-    A colour to choose, as macOS's Colours panel has it: a wheel of every hue and how strong it
+    A colour to choose: a wheel of every hue and how strong it
     is, a slider for how bright, and another for how opaque if it's asked for; the colour itself,
     an eyedropper to take one from anywhere on the screen, and its hex code to type; and a row of
     swatches kept for later.
@@ -336,8 +336,8 @@ private:
 }
 
 /*
-    Every hue round a circle, and how strong it is out from the middle: the wheel in macOS's
-    Colours panel. Red is at the right, yellow above it, and round through green, cyan, blue and
+    Every hue round a circle, and how strong it is out from the middle: the colour
+    wheel. Red is at the right, yellow above it, and round through green, cyan, blue and
     magenta; white in the middle, the full colour at the edge. It's drawn at `brightness`, darker
     as that goes down, and a ring marks the colour.
 
@@ -654,7 +654,7 @@ private:
 
 /*
     A colour, chosen from a ColourChooser that drops down: JavaFX's ColorPicker, the colour
-    buttons in GNOME's and macOS's apps.
+    buttons in GNOME's and Candle's apps.
 
         auto ink = new ColourPicker(Colour(220, 38, 38));
         ink.colourProperty.addListener((Colour was, Colour now) { pen.colour = now; });

@@ -90,7 +90,7 @@ public:
 
     /*
         Adds a button saying `text` at the start of the row of buttons, on its own with a gap
-        between it and the others, as GNOME and macOS put Help: one that does something beside
+        between it and the others, as GNOME puts Help: one that does something beside
         answering. It does `action`, if there is one, and closes the dialog. Enter and Escape
         don't press it. One only; another replaces it.
     */

@@ -7,7 +7,7 @@ import mayfair.xml.parser : Document, Element, XmlException, parseXml;
 
 /*
     An app's text, in one language or many, in one file: what JavaFX's ResourceBundle is to
-    FXML's `%key`, and laid out as Apple's string catalogues are, each string with its
+    FXML's `%key`, and laid out with each string's
     translations beside it. Every string is read and checked as the program's compiled.
 
         resources/

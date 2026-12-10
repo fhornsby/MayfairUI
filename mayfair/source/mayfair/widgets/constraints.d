@@ -1,6 +1,6 @@
 /*
     A layout from constraints: each child's edges said in terms of the others' and the layout's,
-    as Auto Layout says them on Apple's platforms, and solved with Cassowary -- amoeba's
+    in a small language of its own, and solved with Cassowary -- amoeba's
     (vendor/amoeba), Xavier Wang's, in C.
 
         auto layout = new ConstraintLayout();
@@ -24,7 +24,7 @@
 
     Each is required, unless it says otherwise after an @: `width == 200 @strong`, and strong,
     medium and weak, or a number, give way to what's stronger. Required ones that can't all be
-    met are left out, with a warning, as Auto Layout leaves them.
+    met are left out, with a warning, rather than failing the layout.
 
     What a constraint doesn't say, the layout does, more weakly than anything said:
 

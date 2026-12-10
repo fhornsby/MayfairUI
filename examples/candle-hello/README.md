@@ -5,7 +5,7 @@ the Mayfair twin of the Laurel app template (LaurelAvaloniaTemplate). It has the
 Dossier and Candle Settings: a sidebar, traffic lights at the top right, and light and dark
 following the desktop.
 
-On Candle the sidebar is frosted glass, as a macOS one is: the desktop shows through it blurred,
+On Candle the sidebar is frosted glass: the desktop shows through it blurred,
 all the way up behind the title bar, while the page beside it stays opaque. The blur is the compositor's, asked for over
 `ext-background-effect-v1`, the standard Wayland protocol for it. Where nothing blurs
 (Translucency off in Candle Settings, or a desktop without the protocol, or X11) the window is

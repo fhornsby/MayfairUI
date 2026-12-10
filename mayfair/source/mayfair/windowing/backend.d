@@ -23,7 +23,7 @@ import mayfair.dragout : DragOut;
     right everywhere and only plainer than it could be.
 
     Who draws a window's title bar and edges: the desktop should, and Mayfair lets it wherever it
-    will. An app can ask for a TitleBar of its own anywhere, to put its own things in it, as macOS
+    will. An app can ask for a TitleBar of its own anywhere, to put its own things in it, as Candle's
     apps do; then Mayfair draws the bar whatever the desktop would have done. Where the desktop
     won't draw one -- GNOME's Wayland compositor, which leaves every app to draw its own -- Mayfair
     draws a plain one.

@@ -18,8 +18,8 @@ import mayfair.widgets.widget;
 
 /*
     The bar along the top of a window, drawn by the app rather than the desktop: its title, the
-    window's buttons, and whatever the app puts in it -- as macOS apps put a toolbar there, and
-    GNOME's put buttons and tabs in a header bar.
+    window's buttons, and whatever the app puts in it -- as the Candle apps put a toolbar there,
+    and GNOME's put buttons and tabs in a header bar.
 
         auto bar = new TitleBar("Documents")
             .addStart(new Button().graphic(new Icon("document-open-symbolic")).tooltip("Open"))
@@ -40,8 +40,8 @@ import mayfair.widgets.widget;
     Its style class is "title-bar", with :backdrop while the window doesn't have focus, as GNOME
     fades its title bars.
 
-    Given the window's `sidebar`, it can run the sidebar up to the top of the window, as macOS's
-    do: the first `sidebar-layers` layers of its background are drawn over the sidebar only, and
+    Given the window's `sidebar`, it can run the sidebar up to the top of the window, as the
+    Candle apps do: the first `sidebar-layers` layers of its background are drawn over the sidebar only, and
     the rest beside it, following the sidebar as it's resized, hidden and shown. So a theme can
     give the bar the sidebar's colour where it's over the sidebar, and its frosted glass too, with
     backdrop-blur, which blurs behind those layers only:
@@ -424,7 +424,7 @@ public:
         styleClass.remove("button");
         styleClass.add("window-button");
         static immutable kinds = ["minimise", "maximise", "close"];
-        styleClass.add(kinds[kind]); // for a theme to tell them apart: macOS's traffic lights, say
+        styleClass.add(kinds[kind]); // for a theme to tell them apart: Candle's traffic lights, say
         setFocusTraversable(false);
         static immutable icons = ["window-minimize-symbolic", "window-maximize-symbolic", "window-close-symbolic"];
         static immutable names = ["Minimise", "Maximise", "Close"];

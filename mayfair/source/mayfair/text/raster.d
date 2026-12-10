@@ -62,7 +62,7 @@ import mayfair.theme : Colour, Theme;
 
     It's on where the desktop says, and where it doesn't, on a display of under 2 pixels to the
     point: at 2 and over the pixels are fine enough, and greyscale has no coloured edges, which is
-    why macOS stopped drawing it so. Until an App's made -- in a unit test -- text is greyscale.
+    why HiDPI screens are mostly drawn without it. Until an App's made -- in a unit test -- text is greyscale.
 
     Text that's hard to see
     -----------------------

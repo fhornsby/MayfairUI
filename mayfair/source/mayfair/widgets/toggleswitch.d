@@ -10,7 +10,7 @@ import mayfair.widgets.toggle;
 import mayfair.widgets.widget;
 
 /*
-    On or off, as a light switch is: GNOME's and macOS's switch, a rounded track with a thumb that
+    On or off, as a light switch is: GNOME's and Candle's switch, a rounded track with a thumb that
     slides to one end or the other. For a setting that takes effect at once, where a check box is
     for one that's applied later.
 
