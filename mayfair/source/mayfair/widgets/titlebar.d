@@ -102,7 +102,13 @@ public:
 
     /*
         Its background's layers, as drawn: those over the sidebar to its right edge, and the rest
-        from there on -- when it has a sidebar, and sidebar-layers says which.
+        from there on -- when it has a sidebar, and sidebar-layers says which. Those after it are
+        inset from the sidebar's edge rather than the bar's, so a page of columns can carry each on
+        up into the bar, following the sidebar as it's hidden and shown: a list 320 wide beside
+        the sidebar, then a line, then what's open,
+
+            background-colour: var(--sidebar), var(--page), var(--divider), var(--conversation);
+            background-insets: 0, 0, 0 0 0 319, 0 0 0 320;
     */
     override Insets backgroundInsets(size_t layer, float width) const nothrow @nogc
     {
@@ -115,8 +121,8 @@ public:
             if (right > ins.right)
                 ins.right = right;
         }
-        else if (sidebarEdge > ins.left)
-            ins.left = sidebarEdge;
+        else
+            ins.left += sidebarEdge;
         return ins;
     }
 
