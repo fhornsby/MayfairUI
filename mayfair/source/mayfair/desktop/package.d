@@ -124,16 +124,27 @@ static:
             read = false;
     }
 
-    /// Whether this is the Candle desktop: $XDG_CURRENT_DESKTOP, a list separated by colons, names it.
+    /*
+        Whether this is the Candle desktop: $XDG_CURRENT_DESKTOP, a list separated by colons,
+        names it -- as Candle, or as Oriel, its old name, which a compositor built before the
+        rename still sets. Taken for another desktop, Candle would have GNOME's defaults read for
+        it: only a close button in the title bar, from GNOME's button-layout.
+    */
     bool isCandle() @trusted
     {
-        return names(environment.get("XDG_CURRENT_DESKTOP", ""), "Candle");
+        return candleNamed(environment.get("XDG_CURRENT_DESKTOP", ""));
     }
 
 private:
     __gshared DesktopSettings current;
     __gshared bool read;
     __gshared DesktopSource[] sources;
+}
+
+/// Whether a desktop list, as $XDG_CURRENT_DESKTOP has it, names Candle, by its name now or its old one.
+package(mayfair) bool candleNamed(string desktops) pure nothrow @safe @nogc
+{
+    return names(desktops, "Candle") || names(desktops, "Oriel");
 }
 
 /// The settings `environment` says, from what's in it, then each of `sources`, then `builtIn`'s, then the defaults.
@@ -272,4 +283,5 @@ unittest
     assert(antialiasingFrom("none") == TextAntialiasing.unset && orderFrom("") == SubpixelOrder.unset);
 
     assert(names("Candle", "Candle") && names("ubuntu:GNOME", "GNOME") && !names("GNOME-Classic", "GNOME"));
+    assert(candleNamed("Candle") && candleNamed("Oriel") && candleNamed("GNOME:Oriel") && !candleNamed("GNOME"));
 }
