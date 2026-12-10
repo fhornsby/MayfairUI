@@ -91,7 +91,10 @@ final class PopupSurface : PopupWindow
             return; // where it was put: anywhere else, the window system had it go
         if (ww != askedW || wh != askedH)
             SDL_SetWindowSize(sdl, ww, wh);
-        SDL_SetWindowPosition(sdl, wx, wy);
+        // Where the window system measures from inside the owner's shadow, SDL's told where to put
+        // it from there
+        const inset = owner.backend ? owner.backend.popupInset() : 0;
+        SDL_SetWindowPosition(sdl, wx - inset, wy - inset);
         if (!shown)
             SDL_ShowWindow(sdl);
         shown = true;
@@ -154,6 +157,11 @@ package(mayfair):
     {
         int x, y;
         SDL_GetWindowPosition(sdl, &x, &y);
+        if (const inset = owner.backend ? owner.backend.popupInset() : 0)
+        {
+            x += inset;
+            y += inset;
+        }
         const changed = x != atX || y != atY;
         atX = x;
         atY = y;

@@ -96,6 +96,10 @@ nothrow @nogc:
     */
     void frame(int margin, int inputMargin, bool flat);
 
+    /// How far in from the corner of SDL's window the window system measures where popups go:
+    /// the margin it was last told of with frame(), where it measures from inside that.
+    int popupInset();
+
     /*
         Whether a press on Mayfair's title bar comes to the app, and the move starts only once
         it's a drag, with beginMove(): then a double click can be told from one. If not, SDL's
@@ -199,6 +203,7 @@ nothrow @nogc:
     bool knowsPosition() { return true; }
     bool tiled() { return false; }
     void frame(int, int, bool) {}
+    int popupInset() { return 0; }
     bool movesByDrag() { return false; }
     bool beginMove() { return false; }
     bool blurs() { return false; }

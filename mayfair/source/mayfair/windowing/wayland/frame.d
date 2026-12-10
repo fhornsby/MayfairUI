@@ -108,6 +108,9 @@ struct ShadowFrame
 
     bool available() const nothrow @nogc { return compositor !is null; }
 
+    /// How far in the window's geometry is, as the compositor was last told.
+    int inset() const nothrow @nogc { return applied; }
+
     /*
         The window's margin, in its own coordinates: `margin` round the visible window, and
         `inputMargin` round what takes presses. Both 0 when the window fills the margin, being
@@ -156,6 +159,7 @@ private:
 
         if (xdgSurface)
         {
+            applied = m;
             enum setWindowGeometry = 3; // xdg_surface.set_window_geometry(x, y, width, height)
             fn.proxy_marshal_flags(xdgSurface, setWindowGeometry, null, fn.proxy_get_version(xdgSurface), 0,
                                    m, m, w - 2 * m, h - 2 * m);
@@ -218,6 +222,7 @@ private:
     const(void)* registryInterface, compositorInterface, regionInterface;
     void* display, queue, registry, compositor;
     int margin, inputMargin;     // as last set
+    int applied;                 // the geometry's inset, as the compositor was last told
     uint lastConfigures;         // the compositor's configures, as of the last time it was all set
     const(void)* lastXdgSurface; // and SDL's xdg_surface then
 
