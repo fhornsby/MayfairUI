@@ -110,6 +110,18 @@
 }
 
 /*
+    Every Candle app's sidebar is the same width, so their windows stacked one over another show
+    their sidebars' edges in one line. Set here, for the apps not to set their own. The sidebar of
+    a DynamicSidebar only: a sidebar in a SplitPane, as an editor's file tree is, is the width
+    it's dragged to.
+*/
+.dynamic-sidebar > .sidebar {
+    width: 240;
+    min-width: 240;
+    max-width: 240;
+}
+
+/*
     Secondary text on the glass is black at half strength (white, in the dark), not a grey.
     Whatever's behind the window shows through the glass, and a grey
     that stands off the opaque page sinks into a mid-grey blur: ink that lets the ground through
