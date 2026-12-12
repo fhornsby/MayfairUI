@@ -1,7 +1,7 @@
 # Candle App (Mayfair)
 
-A hello world for the [Candle](https://github.com/fhornsby/Candle) desktop, written in Mayfair:
-the Mayfair twin of the Laurel app template (LaurelAvaloniaTemplate). It has the look of
+A hello world for the [Candle](https://github.com/fhornsby/CandleOS) desktop, written in Mayfair,
+to start a Candle app from. It has the look of
 Dossier and Candle Settings: a sidebar, traffic lights at the top right, and light and dark
 following the desktop.
 
