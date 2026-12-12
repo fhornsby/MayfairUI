@@ -137,6 +137,8 @@ nothrow @nogc:
         shadow.set(window, flat ? 0 : margin, flat ? 0 : inputMargin);
     }
 
+    bool limitsInsideMargin() { return ownFrame; }
+
     // xdg_positioner's anchor, which SDL makes the whole of the window, is measured from the
     // corner of the window's geometry
     int popupInset() { return shadow.inset; }

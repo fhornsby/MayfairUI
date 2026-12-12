@@ -317,6 +317,8 @@ package(mayfair):
 
     int _minWidth = -1, _minHeight = -1;             // the window's inside; 0 for none, -1 for the default
     int _barLeast;                                   // the title bar's least width, as last applied
+    int[4] sdlLimits;                                // what SDL was last told, min and max ...
+    SDL_Window* sdlLimited;                          // ... for this SDL window
     int _maxWidth, _maxHeight;                        // the same; 0 for none
     double _lastTouchpad = -1;                        // when a touchpad last scrolled it: see scrollKind()
     int _openWidth, _openHeight;                      // the size it was made at, which caps the default minimum
@@ -441,6 +443,7 @@ package(mayfair):
         }
         backend = desktop.newWindow();
         backend.open(sdl, drawsDecorations);
+        applySizeLimits(); // the backend's say in them: see WindowBackend.limitsInsideMargin
         _scene.popupWindows = new Popups;
         _scene.dragOutHost = new DragsOut;
         if (drawsDecorations)
@@ -1132,11 +1135,19 @@ package(mayfair):
                                                              : SDL_HitTestResult.SDL_HITTEST_NORMAL;
     }
 
-    // The size limits on the window, if there is one yet: the frame's margin on each side of each
+    /*
+        The size limits on the window, if there is one yet: the frame's margin on each side of each,
+        where SDL's are the whole window's (see WindowBackend.limitsInsideMargin).
+
+        Setting one, SDL puts the window back to the size it last chose itself, a tiled window to
+        the size it had before it was snapped. So they're set only when they've changed, and then
+        a tiled window's kept the size it is.
+    */
     void applySizeLimits() nothrow @nogc {
         if (!sdl)
             return;
-        int limit(int v) { return v > 0 ? v + 2 * _margin : 0; }
+        const margin = backend && backend.limitsInsideMargin() ? 0 : _margin;
+        int limit(int v) { return v > 0 ? v + 2 * margin : 0; }
         // The default minimum, where none's been set: no bigger than it opened
         static int orDefault(int set, int fallback, int opened) { return set >= 0 ? set : fallback < opened ? fallback : opened; }
         // Never narrower than the title bar can be squeezed to, whatever's been set: its ends
@@ -1145,8 +1156,17 @@ package(mayfair):
         if (_barLeast > minWidth)
             minWidth = _barLeast;
         const minHeight = orDefault(_minHeight, cast(int) Theme.window_min_height, _openHeight);
-        SDL_SetWindowMinimumSize(sdl, limit(minWidth), limit(minHeight));
-        SDL_SetWindowMaximumSize(sdl, limit(_maxWidth), limit(_maxHeight));
+        const int[4] limits = [limit(minWidth), limit(minHeight), limit(_maxWidth), limit(_maxHeight)];
+        if (sdlLimited !is sdl || limits != sdlLimits) {
+            int w, h;
+            SDL_GetWindowSize(sdl, &w, &h);
+            SDL_SetWindowMinimumSize(sdl, limits[0], limits[1]);
+            SDL_SetWindowMaximumSize(sdl, limits[2], limits[3]);
+            if (backend && backend.tiled())
+                SDL_SetWindowSize(sdl, w, h);
+            sdlLimits = limits;
+            sdlLimited = sdl;
+        }
         // Which SDL gives the window system as the whole window's, margin and all
         if (backend)
             tellFrame(frameIsFlat());

@@ -146,7 +146,6 @@ private:
         auto props = SDL_GetWindowProperties(window);
         auto surface = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, null);
         auto xdgSurface = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_XDG_SURFACE_POINTER, null);
-        auto toplevel = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_XDG_TOPLEVEL_POINTER, null);
         lastXdgSurface = xdgSurface;
         int w, h;
         SDL_GetWindowSize(window, &w, &h);
@@ -183,21 +182,8 @@ private:
         }
         else
             fn.proxy_marshal_flags(surface, setInputRegion, null, fn.proxy_get_version(surface), 0, null);
-
-        // The size limits, as the geometry's, where SDL gave the whole window's. Not while it
-        // fills the margin: then SDL's are for what's maximised, fullscreen or tiled, and stand.
-        if (toplevel && m > 0)
-        {
-            int minW, minH, maxW, maxH;
-            SDL_GetWindowMinimumSize(window, &minW, &minH);
-            SDL_GetWindowMaximumSize(window, &maxW, &maxH);
-            static int less(int v, int by) { return v > 2 * by ? v - 2 * by : 0; }
-            enum setMaxSize = 7, setMinSize = 8; // xdg_toplevel's, (width, height), 0 for no limit
-            fn.proxy_marshal_flags(toplevel, setMaxSize, null, fn.proxy_get_version(toplevel), 0,
-                                   less(maxW, m), less(maxH, m));
-            fn.proxy_marshal_flags(toplevel, setMinSize, null, fn.proxy_get_version(toplevel), 0,
-                                   less(minW, m), less(minH, m));
-        }
+        // The size limits SDL gives the compositor are the geometry's already, and stand (see
+        // WindowBackend.limitsInsideMargin)
         fn.display_flush(display);
     }
 

@@ -96,6 +96,16 @@ nothrow @nogc:
     */
     void frame(int margin, int inputMargin, bool flat);
 
+    /*
+        Whether SDL's limits on the window's size are to be its inside's, without the margin round
+        it while Mayfair draws its frame, rather than the whole of SDL's window. On Wayland: SDL
+        gives them to the compositor as they are, which takes them as the window geometry's, and
+        holds a tiled window to them -- where there's no margin, so one counting it would be kept
+        that much bigger than the space it's snapped into. Elsewhere the window system sizes the
+        whole window, margin and all.
+    */
+    bool limitsInsideMargin();
+
     /// How far in from the corner of SDL's window the window system measures where popups go:
     /// the margin it was last told of with frame(), where it measures from inside that.
     int popupInset();
@@ -203,6 +213,7 @@ nothrow @nogc:
     bool knowsPosition() { return true; }
     bool tiled() { return false; }
     void frame(int, int, bool) {}
+    bool limitsInsideMargin() { return false; }
     int popupInset() { return 0; }
     bool movesByDrag() { return false; }
     bool beginMove() { return false; }
