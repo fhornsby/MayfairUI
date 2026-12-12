@@ -50,6 +50,10 @@ import mayfair_terminal_c;
 
     A program can change them as it runs (OSC 4, 10, 11), and that wins until it resets them.
 
+    The background can be see-through, as KDE's Konsole's can: backgroundOpacity below 1 lets the
+    window behind show through -- blurred, where the compositor blurs behind a translucent window
+    -- while text, and cells a program gives a colour of their own, stay solid.
+
     Its font is the first of the usual monospace families that's installed, at the theme's text
     size; set `font` for another. Bold and italic text use the family's bold and italic faces, and
     a character it can't draw comes from a fallback font, centred in its cell.
@@ -93,6 +97,10 @@ public:
         on .root would otherwise swap the monospace default for the theme's sans.
     */
     mixin(declareProperty!(Font, "font", "null", q{ loadFonts(); }));
+
+    /// How solid the background is, from 0 (not there) to 1 (solid, the default). Below 1, put the
+    /// terminal in a translucent window (Window.setTranslucent) for what's behind to show.
+    mixin(declareProperty!(float, "backgroundOpacity", "1", q{ invalidate(); }));
 
     /// How many lines of history it keeps. Read when the program starts.
     mixin(declareProperty!(int, "scrollback", "10000"));
@@ -266,8 +274,10 @@ protected:
         // The background reaches the edges, padding and all, where the cells stop short of them
         // The program's, once there's a screen from it, and until then the theme's
         const bg = _screen.columns ? _screen.background : _palette[MT_COLOUR_BACKGROUND];
+        const opacity = _backgroundOpacity < 0 ? 0 : _backgroundOpacity > 1 ? 1 : _backgroundOpacity;
         tvg_shape_append_rect(shape, x, y, w, h, 0, 0, true);
-        tvg_shape_set_fill_color(shape, (bg >> 16) & 0xFF, (bg >> 8) & 0xFF, bg & 0xFF, 255);
+        tvg_shape_set_fill_color(shape, (bg >> 16) & 0xFF, (bg >> 8) & 0xFF, bg & 0xFF,
+                                 cast(ubyte) roundf(opacity * 255));
         if (_rows)
         {
             // The cells on the pixel grid, so each texel of theirs is one pixel
