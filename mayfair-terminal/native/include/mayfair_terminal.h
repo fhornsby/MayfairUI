@@ -89,6 +89,9 @@ size_t mt_terminal_clipboard(MtTerminal *terminal, char *buffer, size_t size);
 /* 1 once the program has exited, with its exit code in `status`, or minus the signal that ended it. */
 int mt_terminal_exit_status(MtTerminal *terminal, int *status);
 
+/* The program's process ID. */
+int mt_terminal_pid(MtTerminal *terminal);
+
 /*
     The screen. One cell per column per line, a line after another, with the colours resolved:
     inverse video swapped, dim dimmed, hidden text hidden, the palette applied. A wide character's

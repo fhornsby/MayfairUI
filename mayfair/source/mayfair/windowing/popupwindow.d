@@ -25,8 +25,9 @@ import mayfair.windowing.window : Window;
     frame still on its way to it is an error, and with explicit sync, the compositor holds each
     frame until the GPU's drawn it.
 
-    It's never given keyboard focus: the keys stay with the Window, whose scene sends them to the
-    menu, as it does a menu drawn in the window.
+    It asks not to take the keyboard, though a window system can give it the keyboard anyway as it
+    opens (see the Window's FOCUS_LOST). Either way the keys go to the Window's scene, which sends
+    them to the menu, as it does a menu drawn in the window.
 */
 final class PopupSurface : PopupWindow
 {

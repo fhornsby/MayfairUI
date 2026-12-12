@@ -615,6 +615,9 @@ package(mayfair):
                 return false;
             case SDL_EventType.SDL_EVENT_WINDOW_MOUSE_LEAVE:
             case SDL_EventType.SDL_EVENT_WINDOW_CLOSE_REQUESTED: // the window system dismissed it
+            // The keyboard gone from a menu that had it (see the window's FOCUS_LOST): to another
+            // app, which takes the menus away, or back to the window, which changes nothing
+            case SDL_EventType.SDL_EVENT_WINDOW_FOCUS_LOST:
                 return true;
             default:
                 return false;
@@ -801,6 +804,12 @@ package(mayfair):
                 frameChanged = true;
                 break;
             case SDL_EventType.SDL_EVENT_WINDOW_FOCUS_LOST:
+                // Gone to one of this window's own menus: still this window's. A window system
+                // gives a menu in a window of its own the keyboard as it opens -- a Wayland
+                // compositor with the popup's grab, X11 for an override-redirect window -- and
+                // takes it back to the window as the menu goes. Nothing's changed for the app.
+                if (owns(SDL_GetWindowID(SDL_GetKeyboardFocus())))
+                    break;
                 _scene.windowFocus(false);
                 // Another app's window was clicked, or switched to: menus in windows of their own
                 // go, as nothing else would take them away. Unless the pointer's on one of them,

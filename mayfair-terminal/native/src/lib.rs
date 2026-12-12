@@ -261,6 +261,7 @@ pub struct MtTerminal {
     size: Size,
     colours: [Rgb; COLOUR_COUNT],
     exited: bool,
+    pid: u32,
 }
 
 /// Tango's palette, which GNOME Terminal starts with, on a dark background.
@@ -388,6 +389,7 @@ unsafe fn start(options: &MtOptions) -> Result<MtTerminal, String> {
     let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
 
     let pty = tty::new(&pty_options, size.window(), 0).map_err(|e| e.to_string())?;
+    let pid = pty.child().id();
     let event_loop = EventLoop::new(term.clone(), listener, pty, true, false).map_err(|e| e.to_string())?;
     let sender = event_loop.channel();
     let _ = shared.sender.set(sender.clone());
@@ -406,7 +408,7 @@ unsafe fn start(options: &MtOptions) -> Result<MtTerminal, String> {
         colours[i] = rgb(*c);
     }
 
-    Ok(MtTerminal { term, shared, sender, thread: Some(thread), size, colours, exited: false })
+    Ok(MtTerminal { term, shared, sender, thread: Some(thread), size, colours, exited: false, pid })
 }
 
 macro_rules! terminal {
@@ -523,6 +525,12 @@ pub unsafe extern "C" fn mt_terminal_exit_status(terminal: *mut MtTerminal, stat
         },
         None => 0,
     }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mt_terminal_pid(terminal: *mut MtTerminal) -> c_int {
+    let t = terminal!(terminal, 0);
+    t.pid as c_int
 }
 
 /// Colour `index` of the terminal's 269, as the program set it or else as the caller did.

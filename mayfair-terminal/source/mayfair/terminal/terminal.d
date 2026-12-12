@@ -121,6 +121,29 @@ public:
     /// The program's exit code once it's exited, or minus the signal that ended it.
     final int exitStatus() const nothrow @nogc { return _exitStatus; }
 
+    /// The program's process ID, once it's started; 0 before.
+    final int processId() nothrow @nogc { return _session ? mt_terminal_pid(_session) : 0; }
+
+    /**
+        The folder the program's in now -- a shell's, wherever it's cd'd to -- for a new tab or
+        window to open in, as other terminals do. Null before it's started, once it's exited, or
+        where the system doesn't say (it's read from /proc).
+    */
+    final string currentDirectory()
+    {
+        const pid = processId();
+        if (!pid || _exited)
+            return null;
+        try
+        {
+            import std.conv : to;
+            import std.file : readLink;
+            return readLink("/proc/" ~ pid.to!string ~ "/cwd");
+        }
+        catch (Exception)
+            return null;
+    }
+
     /// What to do when the program exits, with its exitStatus.
     final void setOnExited(void delegate(int status) handler) nothrow @nogc { _onExited = handler; }
 
