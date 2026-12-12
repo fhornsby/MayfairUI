@@ -77,6 +77,7 @@ protected:
         _holder = null;
         if (had)
             released();
+        letGoOfDecoding();
     }
 
     override void paint(float x, float y, float w, float h) nothrow @nogc
@@ -232,6 +233,7 @@ protected:
             _picture = null;
             released();
         }
+        letGoOfDecoding();
         if (_holder)
             load();
         else
@@ -249,6 +251,14 @@ private:
     float _naturalWidth = 0, _naturalHeight = 0;
     Bounds _placed;
     float _placedX = 0, _placedY = 0; // where it is in the widget
+    Image _kept; // the image whose decoding this view keeps, while it's loaded: see keepDecoding
+
+    void letGoOfDecoding() nothrow
+    {
+        if (_kept)
+            letGo(_kept);
+        _kept = null;
+    }
 
     void load() nothrow
     {
@@ -256,8 +266,11 @@ private:
         if (_image && !_image.error)
         {
             // Kept first, so the decoding's own shapes are the keeper's, and every view has a copy
-            if (_image.keepsDecoding)
+            if (!_image.copyOnLoad)
+            {
                 keepDecoding(_image);
+                _kept = _image;
+            }
             auto p = createPicture(_image);
             float w = 0, h = 0;
             if (p)
@@ -285,41 +298,71 @@ private:
 }
 
 /*
-    Decodings kept for Image.cached()'s images, so they outlast the views showing them. ThorVG
-    shares one decoding between every picture made from the same bytes, and frees it with the last
-    of them: so the icon a scrolled list's rows all stopped showing would be decoded again when one
-    came back to it. A picture of each that's never drawn holds on to it instead.
+    Decodings kept while they're shown, and Image.cached()'s for good. ThorVG shares one decoding
+    between every picture made from the same bytes, and frees it with the last of them. The first
+    picture to ask about it is given its own shapes, and the rest copies; a window's renderer leaves
+    its data on the shapes it draws, and holds on to them, and itself, through them. So were a view
+    to have the decoding's own, that renderer would outlive its window: closed, the shapes would go
+    back to the decoding still holding it, and the next picture given them -- in a new window --
+    would be drawn with it, and let it go there. An OpenGL renderer going in another window's draw
+    took that window's textures with it (see vendor/patches/thorvg/0011): Athena's Settings, opened
+    a second time, drew as one of its icons stretched over the window. A picture of each decoding
+    that's never drawn takes its shapes first, while any view shows it, so no view has them.
+
+    Image.cached()'s are kept after their last view too, so the icon a scrolled list's rows all
+    stopped showing isn't decoded again when one comes back to it.
 
     They're ThorVG's, so they go before its engine does, when the App that started it closes; the
     next App decodes each again the first time it's shown.
 */
-private Tvg_Paint[const Image] keptDecodings;
+private struct Keeper
+{
+    Tvg_Paint picture;
+    uint views; // loaded, and showing the decoding
+}
+private Keeper[const Image] keptDecodings;
 
 private void keepDecoding(Image image) nothrow
 {
-    if (image in keptDecodings)
+    if (auto kept = image in keptDecodings)
+    {
+        kept.views++;
         return;
+    }
     auto keeper = tvg_picture_new();
     if (tvg_picture_load_data(keeper, image.dataPointer, image.dataLength, image.mimeType, image.resourcePath,
                               image.copyOnLoad) == TVG_RESULT_SUCCESS)
     {
-        // A picture takes the decoding's shapes when it's first asked about, not as it loads, and
-        // the first to take them is given the decoding's own: so the keeper takes them now. Were a
-        // view to have them, a window's renderer would leave its data on them, and when that
-        // window closed, the next picture given them -- in a new window -- would be drawn with it.
+        // A picture takes the decoding's shapes when it's first asked about, not as it loads: so
+        // the keeper's asked now, before any view's picture is
         float w = 0, h = 0;
         tvg_picture_get_size(keeper, &w, &h);
-        keptDecodings[image] = keeper;
+        keptDecodings[image] = Keeper(keeper, 1);
     }
     else
         tvg_paint_rel(keeper);
+}
+
+/// A view of `image` is done with it: its decoding goes with its last view, unless it's cached()'s.
+private void letGo(Image image) nothrow
+{
+    auto kept = image in keptDecodings;
+    if (!kept)
+        return;
+    if (kept.views > 0)
+        kept.views--;
+    if (kept.views == 0 && !image.keepsDecoding)
+    {
+        tvg_paint_rel(kept.picture);
+        keptDecodings.remove(image);
+    }
 }
 
 /// Lets go of the kept decodings: before ThorVG's engine stops.
 package(mayfair) void releaseKeptDecodings()
 {
     foreach (keeper; keptDecodings)
-        tvg_paint_rel(keeper);
+        tvg_paint_rel(keeper.picture);
     keptDecodings = null;
 }
 

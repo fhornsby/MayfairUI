@@ -105,6 +105,9 @@ public:
     }
 
     void release(){
+        // In its own context, so what ThorVG frees is this window's, not whichever was current's
+        if (_canvas && context)
+            makeCurrent();
         if (_canvas) {
             tvg_canvas_destroy(_canvas);
             tvg_engine_term();
@@ -148,8 +151,7 @@ public:
         import mayfair.renderers.cpu : damageCheck;
         const start = traceNow();
         // Each window has a context of its own, and the last one used may be another's
-        if (SDL_GL_GetCurrentContext() !is context)
-            SDL_GL_MakeCurrent(window, context);
+        makeCurrent();
         tvg_canvas_update(_canvas);
         tvg_canvas_draw(_canvas, true);
         const afterDraw = traceNow();
@@ -197,6 +199,30 @@ public:
     }
 
 private:
+    /*
+        The window's context made current. SDL remembers the context it last made current, and
+        asked for that one again does nothing; but ThorVG's GL engine makes contexts current
+        itself, through EGL -- its renderer for a closed window does, as it's let go, in another
+        window's draw (see vendor/patches/thorvg/0011) -- so where it's EGL, EGL's asked which is.
+    */
+    void makeCurrent(){
+        alias GetCurrentContext = extern(C) void* function() nothrow @nogc;
+        __gshared GetCurrentContext eglGetCurrentContext;
+        __gshared bool looked;
+        if (!looked) {
+            looked = true;
+            if (SDL_EGL_GetCurrentDisplay())
+                eglGetCurrentContext = cast(GetCurrentContext) SDL_EGL_GetProcAddress("eglGetCurrentContext");
+        }
+        const sdlSays = SDL_GL_GetCurrentContext() is context && SDL_GL_GetCurrentWindow() is window;
+        const eglSays = !eglGetCurrentContext || eglGetCurrentContext() is cast(void*) context;
+        if (sdlSays && eglSays)
+            return;
+        if (sdlSays) // what SDL remembers isn't so: forgotten, so it's made current again
+            SDL_GL_MakeCurrent(window, null);
+        SDL_GL_MakeCurrent(window, context);
+    }
+
     /*
         MAYFAIR_SNAPSHOT for this renderer (see mayfair.renderers.cpu.snapshot): the window's
         framebuffer, read back before the swap. GL's rows run bottom to top, and its bytes are

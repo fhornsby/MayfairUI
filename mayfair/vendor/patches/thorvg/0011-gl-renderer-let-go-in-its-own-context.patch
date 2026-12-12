@@ -1,0 +1,147 @@
+Tear a GL renderer down in its own context, or none: never another's.
+
+A renderer's GL objects are names in its own context. ~GlRenderer made its context current and
+deleted them; but a renderer can be let go after its window's gone -- in another window's draw, by a
+paint it prepared that's drawn next in another canvas (see 0009) -- and then its context and surface
+are gone, eglMakeCurrent fails, and the deletes went to the context that was current: the drawing
+window's own textures, framebuffers and buffers, whichever had the same names. Their names were
+given out again as that window made more, and its targets drew what was made in them. In Athena,
+Settings opened a second time drew as one of its icons, upside down, stretched over the window.
+
+Now the teardown has its own context current, its surface's or none; if its context is gone too,
+nothing is current, so the deletes do nothing (what it made went with it). Whatever was current
+before is made current again once the last member has gone, by a member declared first, so the
+window being drawn goes on drawing in its own context.
+
+--- a/src/renderer/gpu_engine/gl/tvgGl.cpp
++++ b/src/renderer/gpu_engine/gl/tvgGl.cpp
+@@ -496,6 +496,8 @@
+ #if defined(THORVG_GL_TARGET_GLES)
+     PFNEGLGETCURRENTCONTEXTPROC  tvgEglGetCurrentContext;
+     PFNEGLMAKECURRENTPROC        tvgEglMakeCurrent;
++    PFNEGLGETCURRENTDISPLAYPROC  tvgEglGetCurrentDisplay;
++    PFNEGLGETCURRENTSURFACEPROC  tvgEglGetCurrentSurface;
+ #endif
+ 
+ bool glInit()
+@@ -850,6 +852,8 @@
+         }
+         tvgEglGetCurrentContext = (PFNEGLGETCURRENTCONTEXTPROC)GetProcAddress(_libEGL, "eglGetCurrentContext");
+         tvgEglMakeCurrent = (PFNEGLMAKECURRENTPROC)GetProcAddress(_libEGL, "eglMakeCurrent");
++        tvgEglGetCurrentDisplay = (PFNEGLGETCURRENTDISPLAYPROC)GetProcAddress(_libEGL, "eglGetCurrentDisplay");
++        tvgEglGetCurrentSurface = (PFNEGLGETCURRENTSURFACEPROC)GetProcAddress(_libEGL, "eglGetCurrentSurface");
+     #else
+         if (!_libEGL) _libEGL = dlopen("libEGL.so.1", RTLD_LAZY);
+         if (!_libEGL) _libEGL = dlopen("libEGL.so", RTLD_LAZY);
+@@ -859,8 +863,10 @@
+         }
+         tvgEglGetCurrentContext = (PFNEGLGETCURRENTCONTEXTPROC)dlsym(_libEGL, "eglGetCurrentContext");
+         tvgEglMakeCurrent = (PFNEGLMAKECURRENTPROC)dlsym(_libEGL, "eglMakeCurrent");
++        tvgEglGetCurrentDisplay = (PFNEGLGETCURRENTDISPLAYPROC)dlsym(_libEGL, "eglGetCurrentDisplay");
++        tvgEglGetCurrentSurface = (PFNEGLGETCURRENTSURFACEPROC)dlsym(_libEGL, "eglGetCurrentSurface");
+     #endif
+-    if (!tvgEglGetCurrentContext || !tvgEglMakeCurrent) {
++    if (!tvgEglGetCurrentContext || !tvgEglMakeCurrent || !tvgEglGetCurrentDisplay || !tvgEglGetCurrentSurface) {
+         TVGERR("GL_ENGINE", "Failed to load EGL context management functions.");
+         return false;
+     }
+--- a/src/renderer/gpu_engine/gl/tvgGl.h
++++ b/src/renderer/gpu_engine/gl/tvgGl.h
+@@ -1176,6 +1176,10 @@
+         typedef void* EGLContext;
+         typedef EGLContext (*PFNEGLGETCURRENTCONTEXTPROC)(void);
+         typedef unsigned int (*PFNEGLMAKECURRENTPROC)(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLContext ctx);
++        typedef EGLDisplay (*PFNEGLGETCURRENTDISPLAYPROC)(void);
++        typedef EGLSurface (*PFNEGLGETCURRENTSURFACEPROC)(int readdraw);
++        #define TVG_EGL_DRAW 0x3059
++        #define TVG_EGL_READ 0x305A
+     #endif
+ 
+     //GL_VERSION_1_0
+@@ -1507,6 +1511,8 @@
+     #if defined(THORVG_GL_TARGET_GLES)
+         extern PFNEGLGETCURRENTCONTEXTPROC  tvgEglGetCurrentContext;
+         extern PFNEGLMAKECURRENTPROC        tvgEglMakeCurrent;
++        extern PFNEGLGETCURRENTDISPLAYPROC  tvgEglGetCurrentDisplay;
++        extern PFNEGLGETCURRENTSURFACEPROC  tvgEglGetCurrentSurface;
+     #endif
+ 
+ #endif // __EMSCRIPTEN__
+--- a/src/renderer/gpu_engine/gl/tvgGlRenderer.cpp
++++ b/src/renderer/gpu_engine/gl/tvgGlRenderer.cpp
+@@ -99,9 +99,49 @@
+ }
+ 
+ 
+-GlRenderer::~GlRenderer()
++GlRenderer::ContextKeeper::~ContextKeeper()
++{
++#if defined(THORVG_GL_TARGET_GLES) && !defined(__EMSCRIPTEN__)
++    if (!restore) return;
++    if (context) tvgEglMakeCurrent(display, draw, read, context);
++    else tvgEglMakeCurrent(own, nullptr, nullptr, nullptr);
++#endif
++}
++
++
++/* Its own context made current for the teardown, or none at all: never another's. Its GL objects'
++   names mean other objects in another context, and deleting them there deletes those -- a window
++   closed, its renderer let go later in another window's draw, took that window's textures with it,
++   and the next ones made were given their names: a window drawn as an icon stretched over it. */
++void GlRenderer::teardownContext()
+ {
++#if defined(THORVG_GL_TARGET_GLES) && !defined(__EMSCRIPTEN__)
++    if (!mDisplay || !mContext) {
++        currentContext();
++        return;
++    }
++    auto current = tvgEglGetCurrentContext();
++    if (current == mContext && tvgEglGetCurrentSurface(TVG_EGL_DRAW) == mSurface) return;
++    mKeeper.display = tvgEglGetCurrentDisplay();
++    mKeeper.draw = tvgEglGetCurrentSurface(TVG_EGL_DRAW);
++    mKeeper.read = tvgEglGetCurrentSurface(TVG_EGL_READ);
++    mKeeper.context = current;
++    mKeeper.own = mDisplay;
++    mKeeper.restore = true;
++    if (tvgEglMakeCurrent(mDisplay, mSurface, mSurface, mContext)) return;
++    if (tvgEglMakeCurrent(mDisplay, nullptr, nullptr, mContext)) return;  //its surface went, with its window
++    //Its context's gone, and everything made in it went too: nothing's current, so nothing's deleted
++    TVGLOG("GL_ENGINE", "Renderer released after its context: its GL objects went with it");
++    tvgEglMakeCurrent(mDisplay, nullptr, nullptr, nullptr);
++#else
+     if (mContext) currentContext();
++#endif
++}
++
++
++GlRenderer::~GlRenderer()
++{
++    teardownContext();
+     flush();
+     mTextures.clear();
+ 
+--- a/src/renderer/gpu_engine/gl/tvgGlRenderer.h
++++ b/src/renderer/gpu_engine/gl/tvgGlRenderer.h
+@@ -214,6 +214,22 @@
+     void flush();
+     void clearDisposes();
+     bool currentContext();
++    void teardownContext();
++
++    /* The context that was current as this renderer's teardown began, when that wasn't its own,
++       made current again once the last of its members has gone: it's declared first, so it goes
++       last. A renderer can be let go in another's draw -- by a paint it prepared, drawn next in
++       another canvas -- and that one goes on drawing. */
++    struct ContextKeeper
++    {
++        void* display = nullptr;
++        void* draw = nullptr;
++        void* read = nullptr;
++        void* context = nullptr;
++        void* own = nullptr;    // the renderer's display, to make no context current on, if none was
++        bool restore = false;
++        ~ContextKeeper();
++    } mKeeper;
+ 
+     void* mDisplay = nullptr;   // EGLDisplay for EGL; unused for other app-managed contexts.
+     void* mSurface = nullptr;   // EGLSurface for EGL, HDC for WGL; unused for other app-managed contexts.
