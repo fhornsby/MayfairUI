@@ -179,6 +179,8 @@ In packages of their own:
   among them, as it's edited. It connects the view to language servers (pyright, clangd, rust-analyzer, gopls,
   serve-d, texlab and others), which give errors underlined as you type, completions, hovers, and going
   to a definition. It has no libraries: the servers are separate programs, found on `PATH`.
+- **Embedded browser:** [`mayfair-web`](mayfair-web) provides `WebView` on Linux, using
+  WPE WebKit for web pages, JavaScript and forms. Depend on `mayfairui:mayfair-web`.
 - **A terminal:** [`mayfair-terminal`](mayfair-terminal), on alacritty_terminal: depend on `mayfairui:mayfair-terminal`.
 
 ## Platforms
@@ -246,7 +248,8 @@ Or fetch it from git, with no checkout of your own:
 ```
 
 The others (`mayfairui:mayfair-pdf`, `mayfairui:mayfair-media`, `mayfairui:mayfair-gstreamer`,
-`mayfairui:mayfair-camera`, `mayfairui:mayfair-code`) are named the same way.
+`mayfairui:mayfair-camera`, `mayfairui:mayfair-code`, `mayfairui:mayfair-terminal`,
+`mayfairui:mayfair-web`) are named the same way.
 
 The first build compiles its C and C++ dependencies (`mayfair/vendor/build.sh`), which takes a
 few minutes; after that they're only rebuilt when they change.
