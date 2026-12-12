@@ -49,8 +49,8 @@ Include both when shipping an app built with this package.
 
 ```sh
 cd mayfair-maplibre/example
-dub run
-dub run -- https://demotiles.maplibre.org/style.json
+dub run --compiler=ldc2
+dub run --compiler=ldc2 -- https://demotiles.maplibre.org/style.json
 ```
 
 The default example uses MapLibre's demo tiles. Other styles can be tried by passing their

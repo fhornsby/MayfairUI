@@ -35,6 +35,7 @@
 		"vendor/sheenbidi/Headers",
 		"vendor/amoeba"
 	],
+	"dflags-linux": ["-P-std=gnu17"],
 	"lflags": [
 		"$PACKAGE_DIR/vendor/build/thorvg/src/libthorvg-1.a",
 		"$PACKAGE_DIR/vendor/wgpu-native/lib/libwgpu_native.a",
