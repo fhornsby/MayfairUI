@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.25)
+project(mayfair_maplibre LANGUAGES C CXX)
+
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(MLN_WITH_GLFW OFF CACHE BOOL "")
+set(MLN_WITH_X11 OFF CACHE BOOL "")
+set(MLN_WITH_WAYLAND ON CACHE BOOL "")
+set(MLN_WITH_OPENGL ON CACHE BOOL "")
+set(MLN_WITH_WERROR OFF CACHE BOOL "")
+add_subdirectory("${MAPLIBRE_NATIVE_SOURCE}" maplibre-native-build EXCLUDE_FROM_ALL)
+
+find_package(OpenGL REQUIRED COMPONENTS EGL)
+find_package(Threads REQUIRED)
+add_library(mayfair_maplibre SHARED map.cpp egl.cpp)
+target_compile_features(mayfair_maplibre PRIVATE cxx_std_20)
+set_target_properties(mayfair_maplibre PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+target_link_libraries(mayfair_maplibre PRIVATE mbgl-core mbgl-compiler-options OpenGL::EGL Threads::Threads)
+target_link_options(mayfair_maplibre PRIVATE "LINKER:--exclude-libs,ALL" "LINKER:-z,defs")
