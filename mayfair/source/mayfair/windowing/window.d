@@ -132,10 +132,11 @@ class Window
         as setSize's is: a frame's shadow margin is added on. 0 for no limit. Set before it's shown
         or while it is.
 
-        Until it's set, it's Theme.window_min_width by window_min_height, 600 by 400: room for a
-        sidebar and its page, and a title centred over both that stays clear of the sidebar, and
-        no window dragged down to a sliver -- or the size the window opens at, if that's smaller: a
-        small dialog stays as small as it was made.
+        Until it's set, it's Theme.window_min_width by window_min_height, 360 by 320: small enough
+        that the window snaps into a quarter of a 1280 by 720 screen, taskbar and all, as every
+        app's should -- a DynamicSidebar tucks its sidebar away to fit -- and no window dragged
+        down to a sliver; or the size the window opens at, if that's smaller: a small dialog stays
+        as small as it was made. Set one only where the layout can't work in that.
     */
     Window setMinSize(int width, int height)
     {

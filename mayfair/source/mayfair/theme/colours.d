@@ -61,8 +61,8 @@ struct Theme
     enum float popup_shadow_blur         = 10;   // points
     enum float popup_shadow_offset       = 3;    // points down
     enum float popup_margin              = 8;    // points a popup keeps from the window's edges, if it can
-    enum float window_min_width          = 600;  // points: the smallest a window can be made, unless it says (Window.setMinSize),
-    enum float window_min_height         = 400;  // room for a 200-point sidebar with a title centred beside it
+    enum float window_min_width          = 360;  // points: the smallest a window can be made, unless it says (Window.setMinSize):
+    enum float window_min_height         = 320;  // a quarter of a 1280 by 720 screen, less the taskbar, so any app snaps into one
     enum float window_margin             = 32;   // points round a window drawing its own frame, for its shadow
     enum float window_radius             = 12;   // points: its corners
     enum float window_resize_band        = 8;    // points outside its edge that take hold of it to size it
