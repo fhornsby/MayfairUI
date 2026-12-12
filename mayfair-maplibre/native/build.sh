@@ -7,6 +7,27 @@ if [ "$(uname -s)" != Linux ]; then
     exit 1
 fi
 
+# Let CMake check dependencies when a build already has its own tool or search paths.
+if [ ! -f build/CMakeCache.txt ] &&
+    [ -z "${PKG_CONFIG:-}${CMAKE_PREFIX_PATH:-}${CMAKE_TOOLCHAIN_FILE:-}" ]; then
+    if ! command -v pkg-config >/dev/null 2>&1; then
+        echo 'mayfair-maplibre needs pkg-config to find its native dependencies.' >&2
+        exit 1
+    fi
+
+    missing=
+    for module in libwebp libuv; do
+        if ! pkg-config --exists "$module"; then
+            missing="$missing $module"
+        fi
+    done
+    if [ -n "$missing" ]; then
+        echo "mayfair-maplibre is missing pkg-config modules:$missing" >&2
+        echo 'On Debian or Ubuntu, run sudo apt install libwebp-dev libuv1-dev.' >&2
+        exit 1
+    fi
+fi
+
 mkdir -p build
 exec 9>build/build.lock
 flock 9
