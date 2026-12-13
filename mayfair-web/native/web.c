@@ -1,89 +1,730 @@
+/*
+    WPE WebKit in a Mayfair widget, through WebKit's WPEPlatform API.
+
+    WebKit's web process draws each frame of a page with OpenGL into a buffer it allocates, and
+    hands it to this process. Mayfair's display (MayfairDisplay below) tells WebKit which GPU and
+    which DMA-BUF formats and modifiers Mayfair's Vulkan device can import, so the buffers come as
+    GPU memory that Mayfair samples where it is: no copy, no trip through the CPU. WebKit renders
+    the next frame only once Mayfair has shown the last one (mw_frame_shown), so its pace is the
+    display's. Where the device can't import DMA-BUFs, or Mayfair draws without WebGPU, WebKit
+    falls back to buffers in shared memory, which Mayfair copies from, only where they changed.
+
+    WebKit and its IPC run on GLib's default main context, which this file owns on the UI thread.
+    A thread of its own waits on the context's file descriptors and wakes the UI thread's loop
+    (mw_set_wake) the moment there's something to do, rather than the loop polling on a timer.
+*/
+#define _GNU_SOURCE // pipe2
 #include "web.h"
 
 #include <SDL3/SDL_keyboard.h>
+#include <drm_fourcc.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <string.h>
-#include <wayland-server.h>
+#include <sys/sysmacros.h>
+#include <time.h>
+#include <unistd.h>
 #include <wpe/webkit.h>
-#include <wpe/fdo.h>
-#include <wpe/unstable/fdo-shm.h>
-#include <wpe/wpe.h>
+#include <wpe/wpe-platform.h>
+#include <xf86drm.h>
+
+#ifdef MW_DMABUF
+// Mayfair's wgpu-native, as built from source with vendor/patches/wgpu-native
+#include <webgpu.h>
+#include <wgpu.h>
+#endif
+
+/* ---- Frames ----------------------------------------------------------------------------- */
 
 struct MWView {
     WebKitWebView *web;
-    struct wpe_view_backend_exportable_fdo *exportable;
-    struct wpe_view_backend *backend;
-    uint32_t *pixels;
-    size_t capacity;
-    unsigned width, height;
+    WPEView *wpe; // the web view's
+    unsigned buttons; // WPE_MODIFIER_POINTER_BUTTON* held
+    bool over;        // the pointer's over the page
+    double scale;
+    char *error, *cursor;
+
+    // The newest buffer, from render_buffer, and the one on the screen before it
+    WPEBuffer *latest, *shown;
+    bool latest_shown, latest_released, shown_released;
     uint64_t serial;
-    char *error;
-    float scale;
-    unsigned buttons;
+    WPERectangle damage;
+    GArray *retired; // Retired: replaced on the screen, handed back once the GPU's done with them
+    uint64_t ticket;
 };
 
+typedef struct {
+    WPEBuffer *buffer;
+    uint64_t ticket;
+} Retired;
+
 static unsigned views;
+static void poke(void);
 
-static void export_shm(void *data, struct wpe_fdo_shm_exported_buffer *exported)
+/* A DMA-BUF imported as a WGPUTexture, kept on its WPEBuffer for as long as WebKit uses it */
+typedef struct {
+    void *texture;
+} Imported;
+
+static void *gpu_device; // the WGPUDevice given to mw_init, if it can import DMA-BUFs
+
+static void imported_free(void *data)
 {
-    MWView *view = data;
-    struct wl_shm_buffer *buffer = wpe_fdo_shm_exported_buffer_get_shm_buffer(exported);
-    int width = wl_shm_buffer_get_width(buffer);
-    int height = wl_shm_buffer_get_height(buffer);
-    int stride = wl_shm_buffer_get_stride(buffer);
-    uint32_t format = wl_shm_buffer_get_format(buffer);
+    Imported *imported = data;
+#ifdef MW_DMABUF
+    if (imported->texture)
+        wgpuTextureRelease(imported->texture);
+#endif
+    g_free(imported);
+}
 
-    if (width > 0 && height > 0 && stride > 0 && width <= stride / 4 && (size_t) height <= G_MAXSIZE / (unsigned) stride &&
-        (format == WL_SHM_FORMAT_ARGB8888 || format == WL_SHM_FORMAT_XRGB8888)) {
-        size_t count = (size_t) width * height;
-        if (count > view->capacity) {
-            view->pixels = g_realloc_n(view->pixels, count, sizeof *view->pixels);
-            view->capacity = count;
-        }
+static Imported *import_buffer(WPEBuffer *buffer, GError **error)
+{
+    Imported *imported = wpe_buffer_get_user_data(buffer);
+    if (imported)
+        return imported;
+#ifdef MW_DMABUF
+    WPEBufferDMABuf *dmabuf = WPE_BUFFER_DMA_BUF(buffer);
+    if (wpe_buffer_dma_buf_get_n_planes(dmabuf) != 1 || wpe_buffer_dma_buf_get_format(dmabuf) != DRM_FORMAT_ARGB8888) {
+        g_set_error_literal(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED,
+                            "WebKit drew into a buffer of a format Mayfair didn't ask for");
+        return NULL;
+    }
+    WGPUDmaBufPlane plane = {
+        .fd = wpe_buffer_dma_buf_get_fd(dmabuf, 0),
+        .offset = wpe_buffer_dma_buf_get_offset(dmabuf, 0),
+        .stride = wpe_buffer_dma_buf_get_stride(dmabuf, 0)
+    };
+    WGPUDmaBufTextureDescriptor descriptor = {
+        .label = { "Web page", WGPU_STRLEN },
+        .usage = WGPUTextureUsage_TextureBinding,
+        .width = (uint32_t) wpe_buffer_get_width(buffer),
+        .height = (uint32_t) wpe_buffer_get_height(buffer),
+        .drmFormat = DRM_FORMAT_ARGB8888,
+        .drmModifier = wpe_buffer_dma_buf_get_modifier(dmabuf),
+        .planeCount = 1,
+        .planes = &plane
+    };
+    WGPUTexture texture = wgpuDeviceImportDmaBuf(gpu_device, &descriptor);
+    if (!texture) {
+        g_set_error_literal(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED,
+                            "Mayfair's GPU device couldn't import WebKit's buffer");
+        return NULL;
+    }
+    imported = g_new0(Imported, 1);
+    imported->texture = texture;
+    wpe_buffer_set_user_data(buffer, imported, imported_free);
+    return imported;
+#else
+    (void) buffer;
+    g_set_error_literal(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED,
+                        "Mayfair was built without DMA-BUF import");
+    return NULL;
+#endif
+}
 
-        wl_shm_buffer_begin_access(buffer);
-        const unsigned char *source = wl_shm_buffer_get_data(buffer);
-        size_t row_bytes = (size_t) width * sizeof *view->pixels;
-        if (row_bytes == (size_t) stride) {
-            memcpy(view->pixels, source, count * sizeof *view->pixels);
+static void release(MWView *view, WPEBuffer *buffer)
+{
+    if (view->wpe)
+        wpe_view_buffer_released(view->wpe, buffer);
+    g_object_unref(buffer);
+}
+
+uint64_t mw_frame_shown(MWView *view)
+{
+    if (!view->latest || view->latest_shown)
+        return view->ticket;
+    if (view->shown && view->shown != view->latest) {
+        if (view->shown_released) {
+            g_object_unref(view->shown);
         } else {
-            for (int y = 0; y < height; ++y)
-                memcpy(view->pixels + (size_t) y * width, source + (size_t) y * stride, row_bytes);
+            // The GPU work that last drew it may still be running: handed back once it's done
+            Retired retired = { view->shown, ++view->ticket };
+            g_array_append_val(view->retired, retired);
         }
-        wl_shm_buffer_end_access(buffer);
-        if (format == WL_SHM_FORMAT_XRGB8888) {
-            for (size_t i = 0; i < count; ++i)
-                view->pixels[i] |= 0xff000000;
+    } else if (view->shown) {
+        g_object_unref(view->shown);
+    }
+    view->shown = view->latest;
+    view->shown_released = view->latest_released;
+    view->latest = g_object_ref(view->latest);
+    view->latest_shown = true;
+    if (view->wpe)
+        wpe_view_buffer_rendered(view->wpe, view->shown); // WebKit can start on the next frame
+    poke();
+    return view->ticket;
+}
+
+void mw_frame_done(MWView *view, uint64_t ticket)
+{
+    unsigned kept = 0;
+    for (unsigned i = 0; i < view->retired->len; ++i) {
+        Retired retired = g_array_index(view->retired, Retired, i);
+        if (retired.ticket <= ticket)
+            release(view, retired.buffer);
+        else
+            g_array_index(view->retired, Retired, kept++) = retired;
+    }
+    g_array_set_size(view->retired, kept);
+    poke();
+}
+
+void mw_frame_copied(MWView *view)
+{
+    if (!view->latest || view->latest_released || !WPE_IS_BUFFER_SHM(view->latest))
+        return;
+    view->latest_released = true;
+    if (view->wpe)
+        wpe_view_buffer_released(view->wpe, view->latest);
+    if (view->shown == view->latest)
+        view->shown_released = true;
+    poke();
+}
+
+MWFrame mw_frame(MWView *view)
+{
+    MWFrame frame = { .serial = view->serial };
+    WPEBuffer *buffer = view->latest;
+    if (!buffer)
+        return frame;
+    frame.width = (unsigned) wpe_buffer_get_width(buffer);
+    frame.height = (unsigned) wpe_buffer_get_height(buffer);
+    frame.damage_x = (unsigned) view->damage.x;
+    frame.damage_y = (unsigned) view->damage.y;
+    frame.damage_width = (unsigned) view->damage.width;
+    frame.damage_height = (unsigned) view->damage.height;
+    if (WPE_IS_BUFFER_SHM(buffer)) {
+        if (!view->latest_released) {
+            frame.pixels = g_bytes_get_data(wpe_buffer_shm_get_data(WPE_BUFFER_SHM(buffer)), NULL);
+            frame.stride = wpe_buffer_shm_get_stride(WPE_BUFFER_SHM(buffer));
         }
-        view->width = width;
-        view->height = height;
-        ++view->serial;
+    } else {
+        Imported *imported = wpe_buffer_get_user_data(buffer);
+        frame.texture = imported ? imported->texture : NULL;
+    }
+    return frame;
+}
+
+/* ---- The platform's view, toplevel, screen and display ------------------------------------ */
+
+#define MAYFAIR_TYPE_VIEW (mayfair_view_get_type())
+G_DECLARE_FINAL_TYPE(MayfairView, mayfair_view, MAYFAIR, VIEW, WPEView)
+struct _MayfairView {
+    WPEView parent;
+    MWView *owner;
+};
+G_DEFINE_FINAL_TYPE(MayfairView, mayfair_view, WPE_TYPE_VIEW)
+
+static gboolean view_render_buffer(WPEView *wpe, WPEBuffer *buffer, const WPERectangle *damage,
+                                   guint n_damage, GError **error)
+{
+    MWView *view = MAYFAIR_VIEW(wpe)->owner;
+    if (!view) {
+        g_set_error_literal(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED, "The view was closed");
+        return FALSE;
+    }
+    if (WPE_IS_BUFFER_DMA_BUF(buffer) && !import_buffer(buffer, error)) {
+        g_free(view->error);
+        view->error = g_strdup(error && *error ? (*error)->message : "Couldn't show WebKit's frame");
+        return FALSE;
+    }
+    if (!WPE_IS_BUFFER_DMA_BUF(buffer) && !WPE_IS_BUFFER_SHM(buffer)) {
+        g_set_error_literal(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED, "Unsupported buffer");
+        return FALSE;
     }
 
-    wpe_view_backend_exportable_fdo_dispatch_release_shm_exported_buffer(view->exportable, exported);
-    wpe_view_backend_exportable_fdo_dispatch_frame_complete(view->exportable);
+    // WebKit waits for the last frame to be shown before sending another, so this only happens if
+    // it gave up waiting: the last one is treated as shown
+    if (view->latest && !view->latest_shown)
+        mw_frame_shown(view);
+    WPEBuffer *previous = view->latest;
+    view->latest = g_object_ref(buffer);
+    if (previous)
+        g_object_unref(previous);
+    view->latest_shown = false;
+    view->latest_released = false;
+    ++view->serial;
+
+    // What changed since the last frame, as one rectangle, in the buffer's pixels
+    int width = wpe_buffer_get_width(buffer), height = wpe_buffer_get_height(buffer);
+    int left = width, top = height, right = 0, bottom = 0;
+    for (guint i = 0; i < n_damage; ++i) {
+        left = MIN(left, MAX(0, damage[i].x));
+        top = MIN(top, MAX(0, damage[i].y));
+        right = MAX(right, MIN(width, damage[i].x + damage[i].width));
+        bottom = MAX(bottom, MIN(height, damage[i].y + damage[i].height));
+    }
+    if (!n_damage || right <= left || bottom <= top)
+        view->damage = (WPERectangle) { 0, 0, width, height };
+    else
+        view->damage = (WPERectangle) { left, top, right - left, bottom - top };
+    return TRUE;
 }
 
-static void discard_buffer(void *data, struct wl_resource *buffer)
+static void view_set_cursor_from_name(WPEView *wpe, const char *name)
 {
-    MWView *view = data;
-    wpe_view_backend_exportable_fdo_dispatch_release_buffer(view->exportable, buffer);
-    wpe_view_backend_exportable_fdo_dispatch_frame_complete(view->exportable);
+    MWView *view = MAYFAIR_VIEW(wpe)->owner;
+    if (!view)
+        return;
+    g_free(view->cursor);
+    view->cursor = g_strdup(name);
 }
 
-static void discard_dmabuf(void *data, struct wpe_view_backend_exportable_fdo_dmabuf_resource *buffer)
+static gboolean view_can_be_mapped(WPEView *wpe)
 {
-    discard_buffer(data, buffer->buffer_resource);
+    (void) wpe;
+    return TRUE;
 }
 
-static void destroy_backend(void *data)
+static void mayfair_view_class_init(MayfairViewClass *klass)
 {
-    MWView *view = data;
-    wpe_view_backend_exportable_fdo_destroy(view->exportable);
-    g_free(view->error);
-    g_free(view->pixels);
-    g_free(view);
-    --views;
+    WPEViewClass *view_class = WPE_VIEW_CLASS(klass);
+    view_class->render_buffer = view_render_buffer;
+    view_class->set_cursor_from_name = view_set_cursor_from_name;
+    view_class->can_be_mapped = view_can_be_mapped;
 }
+
+static void mayfair_view_init(MayfairView *view) { (void) view; }
+
+/*
+    The screen, for requestAnimationFrame's pace: a sync observer ticking at the display's refresh
+    rate on a thread of its own, as WebKit's DRM one ticks on vblank. Without one WebKit falls back
+    to 60 Hz, whatever the display.
+*/
+#define MAYFAIR_TYPE_SYNC_OBSERVER (mayfair_sync_observer_get_type())
+G_DECLARE_FINAL_TYPE(MayfairSyncObserver, mayfair_sync_observer, MAYFAIR, SYNC_OBSERVER, WPEScreenSyncObserver)
+struct _MayfairSyncObserver {
+    WPEScreenSyncObserver parent;
+    WPEScreen *screen; // not a reference: the screen owns the observer
+    pthread_t thread;
+    atomic_bool running;
+    bool started;
+};
+G_DEFINE_FINAL_TYPE(MayfairSyncObserver, mayfair_sync_observer, WPE_TYPE_SCREEN_SYNC_OBSERVER)
+
+static void *ticks(void *data)
+{
+    MayfairSyncObserver *observer = data;
+    struct timespec next;
+    clock_gettime(CLOCK_MONOTONIC, &next);
+    while (atomic_load(&observer->running)) {
+        int rate = wpe_screen_get_refresh_rate(observer->screen); // millihertz
+        long period = rate > 0 ? (long) (1000000000000LL / rate) : 16666667;
+        next.tv_nsec += period;
+        while (next.tv_nsec >= 1000000000L) {
+            next.tv_nsec -= 1000000000L;
+            ++next.tv_sec;
+        }
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec > next.tv_sec + 1)
+            next = now; // fell far behind, after a suspend say: start again from now
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL) == EINTR) {}
+        if (atomic_load(&observer->running))
+            WPE_SCREEN_SYNC_OBSERVER_GET_CLASS(observer)->sync(WPE_SCREEN_SYNC_OBSERVER(observer));
+    }
+    return NULL;
+}
+
+static void observer_start(WPEScreenSyncObserver *base)
+{
+    MayfairSyncObserver *observer = MAYFAIR_SYNC_OBSERVER(base);
+    if (observer->started)
+        return;
+    atomic_store(&observer->running, true);
+    observer->started = pthread_create(&observer->thread, NULL, ticks, observer) == 0;
+}
+
+static void observer_stop(WPEScreenSyncObserver *base)
+{
+    MayfairSyncObserver *observer = MAYFAIR_SYNC_OBSERVER(base);
+    if (!observer->started)
+        return;
+    atomic_store(&observer->running, false);
+    pthread_join(observer->thread, NULL);
+    observer->started = false;
+}
+
+static void observer_dispose(GObject *object)
+{
+    observer_stop(WPE_SCREEN_SYNC_OBSERVER(object));
+    G_OBJECT_CLASS(mayfair_sync_observer_parent_class)->dispose(object);
+}
+
+static void mayfair_sync_observer_class_init(MayfairSyncObserverClass *klass)
+{
+    G_OBJECT_CLASS(klass)->dispose = observer_dispose;
+    WPE_SCREEN_SYNC_OBSERVER_CLASS(klass)->start = observer_start;
+    WPE_SCREEN_SYNC_OBSERVER_CLASS(klass)->stop = observer_stop;
+}
+
+static void mayfair_sync_observer_init(MayfairSyncObserver *observer) { (void) observer; }
+
+#define MAYFAIR_TYPE_SCREEN (mayfair_screen_get_type())
+G_DECLARE_FINAL_TYPE(MayfairScreen, mayfair_screen, MAYFAIR, SCREEN, WPEScreen)
+struct _MayfairScreen {
+    WPEScreen parent;
+    WPEScreenSyncObserver *observer;
+};
+G_DEFINE_FINAL_TYPE(MayfairScreen, mayfair_screen, WPE_TYPE_SCREEN)
+
+static WPEScreenSyncObserver *screen_get_sync_observer(WPEScreen *base)
+{
+    MayfairScreen *screen = MAYFAIR_SCREEN(base);
+    if (!screen->observer) {
+        MayfairSyncObserver *observer = g_object_new(MAYFAIR_TYPE_SYNC_OBSERVER, NULL);
+        observer->screen = base;
+        screen->observer = WPE_SCREEN_SYNC_OBSERVER(observer);
+    }
+    return screen->observer;
+}
+
+static void screen_dispose(GObject *object)
+{
+    g_clear_object(&MAYFAIR_SCREEN(object)->observer);
+    G_OBJECT_CLASS(mayfair_screen_parent_class)->dispose(object);
+}
+
+static void mayfair_screen_class_init(MayfairScreenClass *klass)
+{
+    G_OBJECT_CLASS(klass)->dispose = screen_dispose;
+    WPE_SCREEN_CLASS(klass)->get_sync_observer = screen_get_sync_observer;
+}
+
+static void mayfair_screen_init(MayfairScreen *screen) { (void) screen; }
+
+#define MAYFAIR_TYPE_DISPLAY (mayfair_display_get_type())
+G_DECLARE_FINAL_TYPE(MayfairDisplay, mayfair_display, MAYFAIR, DISPLAY, WPEDisplay)
+struct _MayfairDisplay {
+    WPEDisplay parent;
+    WPEDRMDevice *drm;         // the GPU Mayfair draws with, when it can import DMA-BUFs
+    WPEBufferFormats *formats; // what it can import
+    WPEScreen *screen;
+};
+G_DEFINE_FINAL_TYPE(MayfairDisplay, mayfair_display, WPE_TYPE_DISPLAY)
+
+#define MAYFAIR_TYPE_TOPLEVEL (mayfair_toplevel_get_type())
+G_DECLARE_FINAL_TYPE(MayfairToplevel, mayfair_toplevel, MAYFAIR, TOPLEVEL, WPEToplevel)
+struct _MayfairToplevel {
+    WPEToplevel parent;
+};
+G_DEFINE_FINAL_TYPE(MayfairToplevel, mayfair_toplevel, WPE_TYPE_TOPLEVEL)
+
+static WPEScreen *toplevel_get_screen(WPEToplevel *toplevel)
+{
+    return MAYFAIR_DISPLAY(wpe_toplevel_get_display(toplevel))->screen;
+}
+
+static gboolean toplevel_resize(WPEToplevel *toplevel, int width, int height)
+{
+    // A page asking for its window to change size: the widget's size is the layout's
+    (void) toplevel;
+    (void) width;
+    (void) height;
+    return FALSE;
+}
+
+static void mayfair_toplevel_class_init(MayfairToplevelClass *klass)
+{
+    WPE_TOPLEVEL_CLASS(klass)->get_screen = toplevel_get_screen;
+    WPE_TOPLEVEL_CLASS(klass)->resize = toplevel_resize;
+}
+
+static void mayfair_toplevel_init(MayfairToplevel *toplevel) { (void) toplevel; }
+
+static gboolean display_connect(WPEDisplay *display, GError **error)
+{
+    (void) display;
+    (void) error;
+    return TRUE;
+}
+
+static WPEView *display_create_view(WPEDisplay *display)
+{
+    WPEView *view = g_object_new(MAYFAIR_TYPE_VIEW, "display", display, NULL);
+    WPEToplevel *toplevel = g_object_new(MAYFAIR_TYPE_TOPLEVEL, "display", display, "max-views", 1u, NULL);
+    wpe_view_set_toplevel(view, toplevel);
+    g_object_unref(toplevel);
+    return view;
+}
+
+static WPEToplevel *display_create_toplevel(WPEDisplay *display, guint max_views)
+{
+    return g_object_new(MAYFAIR_TYPE_TOPLEVEL, "display", display, "max-views", max_views, NULL);
+}
+
+static WPEDRMDevice *display_get_drm_device(WPEDisplay *display)
+{
+    return MAYFAIR_DISPLAY(display)->drm;
+}
+
+static WPEBufferFormats *display_get_preferred_buffer_formats(WPEDisplay *display)
+{
+    return MAYFAIR_DISPLAY(display)->formats;
+}
+
+static guint display_get_n_screens(WPEDisplay *display)
+{
+    return MAYFAIR_DISPLAY(display)->screen ? 1 : 0;
+}
+
+static WPEScreen *display_get_screen(WPEDisplay *display, guint index)
+{
+    return index == 0 ? MAYFAIR_DISPLAY(display)->screen : NULL;
+}
+
+static void display_dispose(GObject *object)
+{
+    MayfairDisplay *display = MAYFAIR_DISPLAY(object);
+    g_clear_pointer(&display->drm, wpe_drm_device_unref);
+    g_clear_object(&display->formats);
+    g_clear_object(&display->screen);
+    G_OBJECT_CLASS(mayfair_display_parent_class)->dispose(object);
+}
+
+static void mayfair_display_class_init(MayfairDisplayClass *klass)
+{
+    G_OBJECT_CLASS(klass)->dispose = display_dispose;
+    WPEDisplayClass *display_class = WPE_DISPLAY_CLASS(klass);
+    display_class->connect = display_connect;
+    display_class->create_view = display_create_view;
+    display_class->create_toplevel = display_create_toplevel;
+    display_class->get_drm_device = display_get_drm_device;
+    display_class->get_preferred_buffer_formats = display_get_preferred_buffer_formats;
+    display_class->get_n_screens = display_get_n_screens;
+    display_class->get_screen = display_get_screen;
+}
+
+static void mayfair_display_init(MayfairDisplay *display) { (void) display; }
+
+static MayfairDisplay *display;
+
+#ifdef MW_DMABUF
+/*
+    The GPU and the formats Mayfair's device can import, for WebKit to allocate its buffers with.
+    Only ARGB8888: premultiplied BGRA, which ThorVG draws as it is (TVG_COLORSPACE_ARGB8888).
+*/
+static bool use_device(void *device)
+{
+    int64_t major, minor;
+    if (!device || !wgpuDeviceGetDrmRenderNode(device, &major, &minor))
+        return false;
+
+    uint64_t modifiers[64];
+    size_t count = wgpuDeviceGetDmaBufModifiers(device, DRM_FORMAT_ARGB8888, WGPUTextureUsage_TextureBinding,
+                                                modifiers, G_N_ELEMENTS(modifiers));
+    if (!count)
+        return false;
+    count = MIN(count, G_N_ELEMENTS(modifiers));
+
+    drmDevicePtr drm = NULL;
+    if (drmGetDeviceFromDevId(makedev((unsigned) major, (unsigned) minor), 0, &drm) != 0)
+        return false;
+    const char *render = (drm->available_nodes & (1 << DRM_NODE_RENDER)) ? drm->nodes[DRM_NODE_RENDER] : NULL;
+    const char *primary = (drm->available_nodes & (1 << DRM_NODE_PRIMARY)) ? drm->nodes[DRM_NODE_PRIMARY] : render;
+    if (!render || !primary) {
+        drmFreeDevice(&drm);
+        return false;
+    }
+    display->drm = wpe_drm_device_new(primary, render);
+    drmFreeDevice(&drm);
+
+    WPEBufferFormatsBuilder *builder = wpe_buffer_formats_builder_new(display->drm);
+    wpe_buffer_formats_builder_append_group(builder, display->drm, WPE_BUFFER_FORMAT_USAGE_RENDERING);
+    for (size_t i = 0; i < count; ++i)
+        wpe_buffer_formats_builder_append_format(builder, DRM_FORMAT_ARGB8888, modifiers[i]);
+    display->formats = wpe_buffer_formats_builder_end(builder);
+    gpu_device = device;
+    return true;
+}
+#endif
+
+/* ---- GLib's main context, watched from a thread --------------------------------------------- */
+
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t changed;
+    pthread_t thread;
+    int interrupt[2];   // written to to stop a poll
+    GPollFD *fds;
+    int n, capacity, timeout;
+    bool armed, polling;
+    void (*wake)(void *);
+    void *data;
+} watch = { .lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER, .interrupt = { -1, -1 } };
+
+static void *watcher(void *unused)
+{
+    (void) unused;
+    struct pollfd *fds = NULL;
+    int capacity = 0;
+    pthread_mutex_lock(&watch.lock);
+    for (;;) {
+        while (!watch.armed)
+            pthread_cond_wait(&watch.changed, &watch.lock);
+        if (watch.n + 1 > capacity) {
+            capacity = watch.n + 1;
+            fds = g_renew(struct pollfd, fds, capacity);
+        }
+        for (int i = 0; i < watch.n; ++i)
+            fds[i] = (struct pollfd) { watch.fds[i].fd, (short) watch.fds[i].events, 0 };
+        fds[watch.n] = (struct pollfd) { watch.interrupt[0], POLLIN, 0 };
+        int n = watch.n, timeout = watch.timeout;
+        watch.polling = true;
+        pthread_mutex_unlock(&watch.lock);
+
+        int ready;
+        do {
+            ready = poll(fds, (nfds_t) n + 1, timeout);
+        } while (ready < 0 && errno == EINTR);
+
+        pthread_mutex_lock(&watch.lock);
+        bool interrupted = fds[n].revents != 0;
+        if (interrupted) {
+            char drain[16];
+            while (read(watch.interrupt[0], drain, sizeof drain) > 0) {}
+        }
+        watch.polling = false;
+        watch.armed = false;
+        pthread_cond_broadcast(&watch.changed);
+        if (!interrupted && watch.wake) {
+            void (*wake)(void *) = watch.wake;
+            void *data = watch.data;
+            pthread_mutex_unlock(&watch.lock);
+            wake(data);
+            pthread_mutex_lock(&watch.lock);
+        }
+    }
+    return NULL;
+}
+
+/// Stops the watcher waiting, before the UI thread touches the context itself.
+static void disarm(void)
+{
+    pthread_mutex_lock(&watch.lock);
+    if (watch.armed && watch.polling) {
+        char one = 1;
+        (void) !write(watch.interrupt[1], &one, 1);
+        while (watch.polling)
+            pthread_cond_wait(&watch.changed, &watch.lock);
+    }
+    watch.armed = false;
+    pthread_mutex_unlock(&watch.lock);
+}
+
+/// Has the watcher wait for whatever the context waits for next.
+static void arm(void)
+{
+    GMainContext *context = g_main_context_default();
+    gint priority;
+    gboolean ready = g_main_context_prepare(context, &priority);
+    gint timeout;
+    pthread_mutex_lock(&watch.lock);
+    for (;;) {
+        int n = g_main_context_query(context, priority, &timeout, watch.fds, watch.capacity);
+        if (n <= watch.capacity) {
+            watch.n = n;
+            break;
+        }
+        watch.capacity = n;
+        watch.fds = g_renew(GPollFD, watch.fds, n);
+    }
+    watch.timeout = ready ? 0 : timeout;
+    watch.armed = true;
+    pthread_cond_broadcast(&watch.changed);
+    pthread_mutex_unlock(&watch.lock);
+}
+
+void mw_set_wake(void (*wake)(void *data), void *data)
+{
+    pthread_mutex_lock(&watch.lock);
+    watch.wake = wake;
+    watch.data = data;
+    pthread_mutex_unlock(&watch.lock);
+}
+
+/// Asks for a pump soon: after the UI thread gives WebKit something, which GLib doesn't wake for
+static void poke(void)
+{
+    pthread_mutex_lock(&watch.lock);
+    void (*wake)(void *) = watch.wake;
+    void *data = watch.data;
+    pthread_mutex_unlock(&watch.lock);
+    if (wake)
+        wake(data);
+}
+
+bool mw_pump(void)
+{
+    disarm();
+    // Bounded, so a busy page can't hold up Mayfair's input and painting
+    for (unsigned i = 0; i < 32 && g_main_context_iteration(NULL, FALSE); ++i) {}
+    arm();
+    return views != 0;
+}
+
+/* ---- Setting up ------------------------------------------------------------------------------ */
+
+bool mw_init(void *wgpu_device)
+{
+    if (display)
+        return true;
+    // The UI thread owns the default context for good, so prepare and query can be called on it
+    // between iterations
+    if (!g_main_context_acquire(g_main_context_default()))
+        return false;
+    if (pipe2(watch.interrupt, O_CLOEXEC | O_NONBLOCK) != 0)
+        return false;
+
+    display = g_object_new(MAYFAIR_TYPE_DISPLAY, NULL);
+#ifdef MW_DMABUF
+    if (!use_device(wgpu_device))
+        g_clear_pointer(&display->drm, wpe_drm_device_unref);
+#else
+    (void) wgpu_device;
+#endif
+    display->screen = g_object_new(MAYFAIR_TYPE_SCREEN, "id", 1u, NULL);
+    wpe_screen_set_refresh_rate(display->screen, 60000);
+
+    GError *error = NULL;
+    if (!wpe_display_connect(WPE_DISPLAY(display), &error)) {
+        g_warning("Couldn't set up WPE's platform: %s", error->message);
+        g_error_free(error);
+        g_clear_object(&display);
+        return false;
+    }
+    wpe_display_set_primary(WPE_DISPLAY(display));
+
+    if (pthread_create(&watch.thread, NULL, watcher, NULL) != 0) {
+        g_clear_object(&display);
+        return false;
+    }
+    pthread_detach(watch.thread);
+    return true;
+}
+
+bool mw_zero_copy(void)
+{
+    return display && display->drm;
+}
+
+void mw_screen(int width, int height, double scale, int refresh_mhz)
+{
+    if (!display)
+        return;
+    WPEScreen *screen = display->screen;
+    if (width > 0 && height > 0)
+        wpe_screen_set_size(screen, width, height);
+    if (scale > 0)
+        wpe_screen_set_scale(screen, scale);
+    if (refresh_mhz > 0)
+        wpe_screen_set_refresh_rate(screen, refresh_mhz);
+}
+
+/* ---- Views ----------------------------------------------------------------------------------- */
 
 static void started(WebKitWebView *web, WebKitLoadEvent event, MWView *view)
 {
@@ -133,44 +774,49 @@ static void download_started(WebKitNetworkSession *session, WebKitDownload *down
 
 MWView *mw_create(void)
 {
-    static bool initialized;
-    if (!initialized) {
-        if (!wpe_loader_init("libWPEBackend-fdo-1.0.so.1") || !wpe_fdo_initialize_shm())
-            return NULL;
-        initialized = true;
-    }
-
-    static const struct wpe_view_backend_exportable_fdo_client client = {
-        .export_buffer_resource = discard_buffer,
-        .export_dmabuf_resource = discard_dmabuf,
-        .export_shm_buffer = export_shm
-    };
+    if (!display)
+        return NULL;
     MWView *view = g_new0(MWView, 1);
     view->scale = 1;
-    view->exportable = wpe_view_backend_exportable_fdo_create(&client, view, 1, 1);
-    if (!view->exportable) {
+    view->retired = g_array_new(FALSE, FALSE, sizeof(Retired));
+    WebKitNetworkSession *session = webkit_network_session_new_ephemeral();
+    g_signal_connect(session, "download-started", G_CALLBACK(download_started), NULL);
+    view->web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display, "network-session", session, NULL);
+    g_object_unref(session);
+    view->wpe = webkit_web_view_get_wpe_view(view->web);
+    if (!MAYFAIR_IS_VIEW(view->wpe)) {
+        g_object_unref(view->web);
+        g_array_free(view->retired, TRUE);
         g_free(view);
         return NULL;
     }
-    view->backend = wpe_view_backend_exportable_fdo_get_view_backend(view->exportable);
-    WebKitWebViewBackend *backend = webkit_web_view_backend_new(
-        view->backend, destroy_backend, view);
-    WebKitNetworkSession *session = webkit_network_session_new_ephemeral();
-    g_signal_connect(session, "download-started", G_CALLBACK(download_started), NULL);
-    view->web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "backend", backend, "network-session", session, NULL);
-    g_object_unref(session);
+    MAYFAIR_VIEW(view->wpe)->owner = view;
     g_signal_connect(view->web, "load-changed", G_CALLBACK(started), view);
     g_signal_connect(view->web, "load-failed", G_CALLBACK(failed), view);
     g_signal_connect(view->web, "web-process-terminated", G_CALLBACK(terminated), view);
     g_signal_connect(view->web, "decide-policy", G_CALLBACK(decide_policy), NULL);
     ++views;
+    poke();
     return view;
 }
 
 void mw_destroy(MWView *view)
 {
+    MAYFAIR_VIEW(view->wpe)->owner = NULL;
     g_signal_handlers_disconnect_by_data(view->web, view);
+    // Nothing's handed back: the buffers go with the page
+    for (unsigned i = 0; i < view->retired->len; ++i)
+        g_object_unref(g_array_index(view->retired, Retired, i).buffer);
+    g_array_free(view->retired, TRUE);
+    g_clear_object(&view->latest);
+    g_clear_object(&view->shown);
+    view->wpe = NULL;
     g_object_unref(view->web);
+    g_free(view->error);
+    g_free(view->cursor);
+    g_free(view);
+    --views;
+    poke();
 }
 
 static gboolean destroy_on_ui(void *data)
@@ -184,42 +830,38 @@ void mw_destroy_later(MWView *view)
     g_idle_add_full(G_PRIORITY_DEFAULT, destroy_on_ui, view, NULL);
 }
 
-bool mw_pump(void)
-{
-    // WebKit and its Wayland server use the default GLib context. Bound the work per pulse so
-    // a busy page cannot indefinitely delay Mayfair's input and painting.
-    for (unsigned i = 0; i < 32 && g_main_context_iteration(NULL, FALSE); ++i) {}
-    return views != 0;
-}
-
 void mw_viewport(MWView *view, unsigned width, unsigned height, float scale)
 {
-    if (scale != view->scale) {
+    WPEToplevel *toplevel = wpe_view_get_toplevel(view->wpe);
+    if (toplevel && scale != view->scale) {
         view->scale = scale;
-        wpe_view_backend_dispatch_set_device_scale_factor(view->backend, scale);
+        wpe_toplevel_scale_changed(toplevel, scale);
     }
-    wpe_view_backend_dispatch_set_size(view->backend, width, height);
+    if (toplevel)
+        wpe_toplevel_resized(toplevel, (int) width, (int) height);
+    wpe_view_resized(view->wpe, (int) width, (int) height);
+    poke();
 }
 
 void mw_activity(MWView *view, bool visible, bool focused)
 {
-    unsigned state = 0;
-    if (visible)
-        state = wpe_view_activity_state_visible | wpe_view_activity_state_in_window;
-    if (visible && focused)
-        state |= wpe_view_activity_state_focused;
-    else
+    WPEToplevel *toplevel = wpe_view_get_toplevel(view->wpe);
+    if (visible && !wpe_view_get_mapped(view->wpe))
+        wpe_view_map(view->wpe);
+    else if (!visible && wpe_view_get_mapped(view->wpe))
+        wpe_view_unmap(view->wpe);
+    if (toplevel) {
+        WPEToplevelState state = visible ? WPE_TOPLEVEL_STATE_ACTIVE : WPE_TOPLEVEL_STATE_NONE;
+        if (wpe_toplevel_get_state(toplevel) != state)
+            wpe_toplevel_state_changed(toplevel, state);
+    }
+    if (visible && focused && !wpe_view_get_has_focus(view->wpe))
+        wpe_view_focus_in(view->wpe);
+    else if (!(visible && focused) && wpe_view_get_has_focus(view->wpe))
+        wpe_view_focus_out(view->wpe);
+    if (!(visible && focused))
         view->buttons = 0;
-    unsigned previous = wpe_view_backend_get_activity_state(view->backend);
-    if (previous & ~state)
-        wpe_view_backend_remove_activity_state(view->backend, previous & ~state);
-    if (state & ~previous)
-        wpe_view_backend_add_activity_state(view->backend, state & ~previous);
-}
-
-MWFrame mw_frame(MWView *view)
-{
-    return (MWFrame) { view->pixels, view->width, view->height, view->serial };
+    poke();
 }
 
 MWState mw_state(MWView *view)
@@ -229,6 +871,7 @@ MWState mw_state(MWView *view)
         webkit_web_view_get_uri(web),
         webkit_web_view_get_title(web),
         view->error,
+        view->cursor,
         webkit_web_view_get_estimated_load_progress(web),
         webkit_web_view_is_loading(web),
         webkit_web_view_can_go_back(web),
@@ -236,17 +879,43 @@ MWState mw_state(MWView *view)
     };
 }
 
-void mw_load(MWView *view, const char *uri) { webkit_web_view_load_uri(view->web, uri); }
+void mw_load(MWView *view, const char *uri) { webkit_web_view_load_uri(view->web, uri); poke(); }
 void mw_load_html(MWView *view, const char *html, const char *base_uri)
 {
     webkit_web_view_load_html(view->web, html, base_uri);
+    poke();
 }
-void mw_back(MWView *view) { webkit_web_view_go_back(view->web); }
-void mw_forward(MWView *view) { webkit_web_view_go_forward(view->web); }
-void mw_reload(MWView *view) { webkit_web_view_reload(view->web); }
-void mw_stop(MWView *view) { webkit_web_view_stop_loading(view->web); }
+void mw_back(MWView *view) { webkit_web_view_go_back(view->web); poke(); }
+void mw_forward(MWView *view) { webkit_web_view_go_forward(view->web); poke(); }
+void mw_reload(MWView *view) { webkit_web_view_reload(view->web); poke(); }
+void mw_stop(MWView *view) { webkit_web_view_stop_loading(view->web); poke(); }
 
-static uint32_t key_symbol(SDL_Keycode key, unsigned mods)
+/* ---- Input ----------------------------------------------------------------------------------- */
+
+static guint32 event_time(void)
+{
+    return (guint32) (g_get_monotonic_time() / 1000);
+}
+
+static WPEModifiers modifiers(MWView *view, unsigned mods)
+{
+    unsigned wpe = 0;
+    if (mods & MW_CONTROL) wpe |= WPE_MODIFIER_KEYBOARD_CONTROL;
+    if (mods & MW_SHIFT) wpe |= WPE_MODIFIER_KEYBOARD_SHIFT;
+    if (mods & MW_ALT) wpe |= WPE_MODIFIER_KEYBOARD_ALT;
+    if (mods & MW_META) wpe |= WPE_MODIFIER_KEYBOARD_META;
+    if (SDL_GetModState() & SDL_KMOD_CAPS) wpe |= WPE_MODIFIER_KEYBOARD_CAPS_LOCK;
+    return (WPEModifiers) (wpe | view->buttons);
+}
+
+static void send(MWView *view, WPEEvent *event)
+{
+    wpe_view_event(view->wpe, event);
+    wpe_event_unref(event);
+    poke();
+}
+
+static guint key_symbol(SDL_Keycode key, unsigned mods)
 {
     switch (key) {
         case SDLK_BACKSPACE: return WPE_KEY_BackSpace;
@@ -277,22 +946,38 @@ static uint32_t key_symbol(SDL_Keycode key, unsigned mods)
         case SDLK_MENU: return WPE_KEY_Menu;
         default:
             if (key >= SDLK_F1 && key <= SDLK_F12)
-                return WPE_KEY_F1 + key - SDLK_F1;
+                return WPE_KEY_F1 + (key - SDLK_F1);
             if (key >= 0x20 && key <= 0x10ffff)
-                return wpe_unicode_to_key_code(key);
+                return wpe_unicode_to_keyval(key);
             return 0;
     }
 }
 
-static unsigned event_time(void)
+/*
+    The physical key's code, as the default (US) XKB keymap has it: what KeyboardEvent.code is
+    made from, and how WebKit tells a held key's repeats from a new key. Looked up from the key
+    the unshifted layout gives the scancode.
+*/
+static guint hardware_keycode(MWView *view, SDL_Scancode scan)
 {
-    return (unsigned) (g_get_monotonic_time() / 1000);
+    if (scan == SDL_SCANCODE_UNKNOWN)
+        return 0;
+    guint keyval = key_symbol(SDL_GetKeyFromScancode(scan, SDL_KMOD_NONE, false), 0);
+    WPEKeymap *keymap = wpe_display_get_keymap(wpe_view_get_display(view->wpe));
+    WPEKeymapEntry *entries = NULL;
+    guint n = 0;
+    guint keycode = 0;
+    if (keyval && keymap && wpe_keymap_get_entries_for_keyval(keymap, keyval, &entries, &n) && n)
+        keycode = entries[0].keycode;
+    g_free(entries);
+    // Otherwise one per scancode, so that repeats are still told apart
+    return keycode ? keycode : 0x10000 + (guint) scan;
 }
 
 bool mw_key(MWView *view, uint32_t key, bool pressed, unsigned mods)
 {
     SDL_Scancode scan = SDL_GetScancodeFromKey(key, NULL);
-    uint32_t symbol = key_symbol(key, mods);
+    guint symbol = key_symbol(key, mods);
     if (!symbol)
         return false;
 
@@ -300,60 +985,63 @@ bool mw_key(MWView *view, uint32_t key, bool pressed, unsigned mods)
         SDL_Keymod layout_mods = SDL_GetModState() & (SDL_KMOD_CAPS | SDL_KMOD_NUM | SDL_KMOD_MODE);
         if (mods & MW_SHIFT)
             layout_mods |= SDL_KMOD_SHIFT;
-        const uint32_t translated = key_symbol(SDL_GetKeyFromScancode(scan, layout_mods, false), mods);
+        const guint translated = key_symbol(SDL_GetKeyFromScancode(scan, layout_mods, false), mods);
         if (translated)
             symbol = translated;
     }
-    struct wpe_input_keyboard_event event = {
-        .time = event_time(), .key_code = symbol, .pressed = pressed, .modifiers = mods
-    };
-    wpe_view_backend_dispatch_keyboard_event(view->backend, &event);
+    send(view, wpe_event_keyboard_new(pressed ? WPE_EVENT_KEYBOARD_KEY_DOWN : WPE_EVENT_KEYBOARD_KEY_UP,
+                                      view->wpe, WPE_INPUT_SOURCE_KEYBOARD, event_time(),
+                                      modifiers(view, mods), hardware_keycode(view, scan), symbol));
     return true;
 }
 
 void mw_mouse(MWView *view, enum MWMouseEvent type, enum MWButton button, float x, float y, unsigned mods)
 {
-    struct wpe_input_pointer_event event = {
-        .type = wpe_input_pointer_event_type_motion,
-        .time = event_time(), .x = (int) (x * view->scale), .y = (int) (y * view->scale)
-    };
-    if (type == MW_MOUSE_LEAVE)
-        event.x = event.y = -1;
-    if (type == MW_MOUSE_DOWN || type == MW_MOUSE_UP) {
-        unsigned mask = wpe_input_pointer_modifier_button1 << (button - 1);
-        event.type = wpe_input_pointer_event_type_button;
-        event.button = button;
-        if (type == MW_MOUSE_DOWN) {
-            event.state = 1;
-            view->buttons |= mask;
-        } else {
-            if (!(view->buttons & mask))
-                return;
-            view->buttons &= ~mask;
-        }
-    } else if (type == MW_MOUSE_MOVE) {
-        for (unsigned held = MW_BUTTON_PRIMARY; held <= MW_BUTTON_MIDDLE; ++held) {
-            if (view->buttons & (wpe_input_pointer_modifier_button1 << (held - 1))) {
-                event.button = held;
-                event.state = 1;
-                break;
-            }
-        }
+    guint32 time = event_time();
+    if (type == MW_MOUSE_LEAVE) {
+        if (view->over)
+            send(view, wpe_event_pointer_move_new(WPE_EVENT_POINTER_LEAVE, view->wpe, WPE_INPUT_SOURCE_MOUSE,
+                                                  time, modifiers(view, mods), -1, -1, 0, 0));
+        view->over = false;
+        return;
     }
-    event.modifiers = mods | view->buttons;
-    wpe_view_backend_dispatch_pointer_event(view->backend, &event);
+    if (!view->over) {
+        view->over = true;
+        send(view, wpe_event_pointer_move_new(WPE_EVENT_POINTER_ENTER, view->wpe, WPE_INPUT_SOURCE_MOUSE,
+                                              time, modifiers(view, mods), x, y, 0, 0));
+    }
+    if (type == MW_MOUSE_MOVE) {
+        send(view, wpe_event_pointer_move_new(WPE_EVENT_POINTER_MOVE, view->wpe, WPE_INPUT_SOURCE_MOUSE,
+                                              time, modifiers(view, mods), x, y, 0, 0));
+        return;
+    }
+
+    // WPE numbers buttons as evdev's order does: left, middle, right
+    guint number = button == MW_BUTTON_PRIMARY ? 1 : button == MW_BUTTON_MIDDLE ? 2 : button == MW_BUTTON_SECONDARY ? 3 : 0;
+    if (!number)
+        return;
+    unsigned mask = WPE_MODIFIER_POINTER_BUTTON1 << (number - 1);
+    if (type == MW_MOUSE_DOWN) {
+        guint presses = wpe_view_compute_press_count(view->wpe, x, y, number, time);
+        // The modifiers are those before the press, as on Wayland
+        WPEEvent *event = wpe_event_pointer_button_new(WPE_EVENT_POINTER_DOWN, view->wpe, WPE_INPUT_SOURCE_MOUSE,
+                                                       time, modifiers(view, mods), number, x, y, presses);
+        view->buttons |= mask;
+        send(view, event);
+    } else {
+        if (!(view->buttons & mask))
+            return;
+        view->buttons &= ~mask;
+        send(view, wpe_event_pointer_button_new(WPE_EVENT_POINTER_UP, view->wpe, WPE_INPUT_SOURCE_MOUSE,
+                                                time, modifiers(view, mods), number, x, y, 0));
+    }
 }
 
-void mw_scroll(MWView *view, float x, float y, float dx, float dy, unsigned mods)
+void mw_scroll(MWView *view, enum MWScroll kind, float x, float y, float dx, float dy, unsigned mods)
 {
-    struct wpe_input_axis_2d_event event = {
-        .base = {
-            .type = wpe_input_axis_event_type_motion_smooth | wpe_input_axis_event_type_mask_2d,
-            .time = event_time(), .x = (int) (x * view->scale), .y = (int) (y * view->scale),
-            .modifiers = mods | view->buttons
-        },
-        .x_axis = dx * view->scale,
-        .y_axis = dy * view->scale
-    };
-    wpe_view_backend_dispatch_axis_event(view->backend, &event.base);
+    bool precise = kind != MW_SCROLL_WHEEL;
+    send(view, wpe_event_scroll_new(view->wpe, precise ? WPE_INPUT_SOURCE_TOUCHPAD : WPE_INPUT_SOURCE_MOUSE,
+                                    event_time(), modifiers(view, mods),
+                                    kind == MW_SCROLL_STOP ? 0 : dx, kind == MW_SCROLL_STOP ? 0 : dy,
+                                    precise, kind == MW_SCROLL_STOP, x, y));
 }

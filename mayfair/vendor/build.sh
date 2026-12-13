@@ -14,6 +14,7 @@
 #   vendor/sheenbidi/       SheenBidi source, a git submodule pinned to a release. Never modified.
 #   vendor/litehtml/        litehtml source, a git submodule pinned to a release. Never modified.
 #   vendor/wgpu-native/     wgpu-native, prebuilt or built from source (git-ignored; see below)
+#   vendor/patches/wgpu-native/  Mayfair's changes to wgpu-native, applied when it's built from source
 #   vendor/accesskit/       AccessKit's C bindings, the same way (git-ignored)
 #   vendor/build/           Patched ThorVG source and build output (git-ignored). Delete it to rebuild
 #                           with new options.
@@ -30,8 +31,10 @@ cd "$(dirname "$0")"
 # FreeBSD above all, the same release is cloned at its tag, checked against the commit pinned here,
 # and built with cargo (and libclang, which wgpu-native's bindgen needs). Either way the result is
 # laid out the same in vendor/wgpu-native and vendor/accesskit, so nothing after this can tell which
-# it got. MAYFAIR_RUST_FROM_SOURCE=1 builds from source on Linux too, to try that path out; setting
-# or unsetting it rebuilds them.
+# it got, but for what Mayfair's patches to wgpu-native add (patches/wgpu-native), which only a
+# build from source has: DMA-BUF import, which mayfair-web's WebView shows pages with without copying
+# them (its native build looks for it in wgpu.h). MAYFAIR_RUST_FROM_SOURCE=1 builds from source on Linux too, for
+# those or to try that path out; setting or unsetting it rebuilds them.
 if [ "${MAYFAIR_RUST_FROM_SOURCE:-0}" = 1 ]; then
     RUST_LIBS=source
 else
@@ -91,7 +94,8 @@ fetch() {
 }
 
 # Clones repository $2 at tag $3 into build/$1-src, with its submodules, checks the tag still points
-# to commit $4, and builds it with cargo, leaving its static library in build/$1-src/target/release
+# to commit $4, applies patches/$1/*.patch if there are any, and builds it with cargo, leaving its
+# static library in build/$1-src/target/release
 cargo_build() {
     rm -rf "build/$1-src"
     mkdir -p build
@@ -101,10 +105,14 @@ cargo_build() {
         echo "$2's tag $3 no longer points to $4: not building it" >&2
         exit 1
     fi
+    for p in patches/$1/*.patch; do
+        [ -f "$p" ] && patch -s -p1 -d "build/$1-src" < "$p"
+    done
     (cd "build/$1-src" && cargo build --release --locked)
 }
 
 WGPU_STAMP="$WGPU_VERSION $RUST_LIBS"
+[ "$RUST_LIBS" = source ] && WGPU_STAMP="$WGPU_STAMP $(cat patches/wgpu-native/*.patch | sha256)"
 if [ "$(cat wgpu-native/version 2>/dev/null)" != "$WGPU_STAMP" ]; then
     rm -rf wgpu-native
     mkdir -p wgpu-native

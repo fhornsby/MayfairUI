@@ -37,9 +37,10 @@ Install the [Mayfair build dependencies](../README.md), including DUB and LDC 1.
 
 ### Ubuntu 26.04
 
-Ubuntu 26.04's standard repositories lack WPE WebKit and WPEBackend-fdo. From the repository
-root, install the supporting development packages from Ubuntu and build and run the example
-in your desktop session.
+Ubuntu 26.04's standard repositories lack WPE WebKit. From the repository root, install the
+supporting development packages from Ubuntu and build and run the example in your desktop
+session. Building Mayfair's wgpu-native from source also needs Rust: install it with
+[rustup](https://rustup.rs) if `cargo` isn't on your `PATH`.
 
 ```sh
 ./mayfair-web/native/ubuntu-wpe.sh --install-deps
@@ -48,7 +49,7 @@ in your desktop session.
 
 The dependency step needs `sudo` and Ubuntu's `universe` repository. The build step runs as
 your user. It downloads and verifies the [upstream source releases](https://wpewebkit.org/about/get-wpe.html)
-and installs libwpe, WPEBackend-fdo, and WPE WebKit 2.54.4, including WebKit's subprocesses,
+and installs WPE WebKit 2.54.4 with its WPEPlatform API, including WebKit's subprocesses,
 under `mayfair-web/native/build/ubuntu-wpe/prefix`. Keep the prefix in place so WebKit can find
 its subprocesses. The first build takes time and needs several gigabytes of free disk space.
 It uses two build jobs by default. Set `CMAKE_BUILD_PARALLEL_LEVEL` to adjust that for your RAM.
@@ -64,25 +65,47 @@ wpe_prefix="$PWD/mayfair-web/native/build/ubuntu-wpe/prefix"
 export PKG_CONFIG_PATH="$wpe_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export LIBRARY_PATH="$wpe_prefix/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
 export LD_LIBRARY_PATH="$wpe_prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export MAYFAIR_RUST_FROM_SOURCE=1
 ```
 
 ### With distribution-provided WPE libraries
 
-The widget needs `wpe-webkit-2.0` (2.40 or newer) with the libwpe backend API enabled,
-`wpebackend-fdo-1.0` (1.10 or newer), `wayland-server`, and `sdl3` via pkg-config.
-On Debian 13 the development packages are available from apt.
+The widget needs `wpe-webkit-2.0` and `wpe-platform-2.0` (2.50 or newer, built with
+`ENABLE_WPE_PLATFORM`), `libdrm`, and `sdl3` via pkg-config. Distributions that build WPE
+WebKit with only the legacy libwpe API can't be used. Set `MAYFAIR_RUST_FROM_SOURCE=1` for
+the GPU path described below.
 
 ```sh
-sudo apt install libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev libwayland-dev libsdl3-dev
 cd mayfair-web/example
-dub run --compiler=ldc2
-dub run --compiler=ldc2 -- https://webkit.org/
+MAYFAIR_RUST_FROM_SOURCE=1 dub run --compiler=ldc2
+MAYFAIR_RUST_FROM_SOURCE=1 dub run --compiler=ldc2 -- https://webkit.org/
 ```
 
-The shared-memory backend supplies frames to Mayfair for compositing. With WebGPU, Mayfair
-uploads frames to a texture that is reused until the frame size changes. This works with the
-same WPE WebKit build. The widget runs in both Wayland and X11 windows. Use Ctrl+Tab or
+## How pages reach the screen
+
+Mayfair is WebKit's platform (`WPEDisplay`, `WPEView`, `WPEScreen`): WebKit renders each frame
+in its GPU process with OpenGL ES and hands Mayfair the buffer, which Mayfair draws as part of
+its own frame.
+
+- **GPU buffers, no copy.** On the WebGPU renderer, with wgpu-native built from source
+  (`MAYFAIR_RUST_FROM_SOURCE=1`, which applies `mayfair/vendor/patches/wgpu-native`) and a
+  Vulkan driver with `VK_EXT_image_drm_format_modifier` and DMA-BUF import (current Mesa
+  drivers have both), Mayfair tells WebKit which GPU it draws with and which buffer
+  layouts it can import. WebKit renders into DMA-BUFs on that GPU and Mayfair imports them as
+  textures: the page is never copied or read back by the CPU.
+- **Shared memory.** Otherwise WebKit hands over pixels in shared memory, and Mayfair uploads
+  only the part of each frame that changed.
+
+Either way WebKit starts a frame only once the one before is on the screen, and is told the
+display's refresh rate, so `requestAnimationFrame` and CSS animations run at the display's
+rate without getting ahead of it. Mayfair hands each buffer back once the GPU has finished
+reading it. No timer polls: WebKit's work for the UI thread wakes Mayfair's loop. Open
+`webkit://gpu` in the widget to see what WebKit's GPU process is using.
+
+The widget runs in both Wayland and X11 windows. Use Ctrl+Tab or
 Ctrl+Shift+Tab to move focus out of the page. The widget
-currently handles mouse, wheel and physical-key input. Native file pickers, downloads,
+currently handles mouse, wheel, touchpad (with WebKit's own kinetic scrolling where the
+window system says when the fingers lift) and physical-key input, and shows the page's
+pointer shapes. Native file pickers, downloads,
 popup windows, input method composition and the page's accessibility tree are outside the
 current integration.

@@ -1,23 +1,38 @@
 module mayfair.web.view;
 
+import core.atomic : atomicLoad, atomicStore;
+import core.memory : GC;
 import core.time : Duration, MonoTime, msecs;
 import std.algorithm.comparison : min, max;
-import std.math : ceil;
+import std.math : ceil, lround;
 import std.string : fromStringz, toStringz;
 
+import sdl : SDL_Window, SDL_GetDisplayForWindow, SDL_GetCurrentDisplayMode;
 import mayfair.accessibility;
 import mayfair.animation.animation;
 import mayfair.layout;
 import mayfair.properties;
 import mayfair.renderers.thorvg;
 import mayfair.renderers.webgpu : sharedDevice;
+import mayfair.theme : Theme;
 import mayfair.widgets.input;
 import mayfair.widgets.widget;
+import mayfair.windowing.platform : Notifier;
 import mayfair_web_c;
 import webgpu_c;
 
-/// A WPE WebKit browser with its own in-memory browsing session. It starts when first laid out
-/// in a window. Use load() for a URL or loadContent() for HTML supplied by the app.
+/*
+    A WPE WebKit browser with its own in-memory browsing session. It starts when first laid out
+    in a window. Use load() for a URL or loadContent() for HTML supplied by the app.
+
+    On the WebGPU renderer, with Mayfair's wgpu-native built from source (MAYFAIR_RUST_FROM_SOURCE=1)
+    on a Vulkan driver that imports DMA-BUFs, the page is drawn straight from the GPU buffer WebKit
+    rendered it into: nothing is copied. Otherwise WebKit hands over shared memory, and only the part
+    of each frame that changed is uploaded.
+
+    WebKit starts a frame once the one before is on the screen, as a compositor would tell it, so
+    requestAnimationFrame runs at the display's rate and the page never gets ahead of what's shown.
+*/
 class WebView : Widget
 {
 public:
@@ -88,11 +103,14 @@ public:
         stop();
         if (_browser)
         {
-            webLoop.unwatch(this);
+            if (webLoop)
+                webLoop.unwatch(this);
             auto browser = _browser;
             _browser = null;
             mw_destroy(browser);
         }
+        _held = null;
+        _awaiting = false;
         clearFrame();
         setFocusTraversable(false);
         _setLoading(false);
@@ -115,12 +133,16 @@ protected:
         if (_browser)
         {
             mw_activity(_browser, false, false);
-            webLoop.unwatch(this);
+            letGoOfFrames();
+            if (webLoop)
+                webLoop.unwatch(this);
         }
         _watching = _active = _overPage = false;
         _width = _height = 0;
         _sentWidth = _sentHeight = 0;
+        // The holder goes with the widget's paints, and the picture in it with the holder
         _holder = _picture = null;
+        forgetPictures();
         releaseTexture();
     }
 
@@ -148,10 +170,15 @@ protected:
             return;
         if (!_browser && shouldBeActive())
         {
+            if (!startPlatform())
+            {
+                _setLoadError("Could not initialize WPE WebKit's platform");
+                return;
+            }
             _browser = mw_create();
             if (!_browser)
             {
-                _setLoadError("Could not initialize WPE WebKit's shared-memory backend.");
+                _setLoadError("Could not create a WPE WebKit view");
                 return;
             }
         }
@@ -159,11 +186,10 @@ protected:
             return;
         if (!_watching)
         {
-            if (!webLoop)
-                webLoop = new WebLoop;
             webLoop.watch(this);
             _watching = true;
         }
+        describeScreen();
 
         if (_width && _height && (_width != _sentWidth || _height != _sentHeight || _scale != _sentScale))
         {
@@ -177,6 +203,8 @@ protected:
         navigate();
         if (_active)
             showFrame(mw_frame(_browser));
+        else if (_awaiting)
+            webLoop.play(); // nothing will paint it: the loop says it's shown, so WebKit isn't left waiting
         refreshState();
     }
 
@@ -188,6 +216,8 @@ protected:
                                        0, _innerHeight / _shownHeight, y + _top, 0, 0, 1);
             tvg_paint_set_transform(_picture, &transform);
         }
+        if (_awaiting)
+            _painted = true; // presented at the end of this frame: the loop tells WebKit next pulse
     }
 
     override void describeAccessible(ref AccessibleNode node)
@@ -217,6 +247,7 @@ protected:
     {
         if (!_browser || !_active)
             return;
+        // WebKit takes logical pixels, which are Mayfair's points, and scales them itself
         const x = event.x - _left, y = event.y - _top;
         const inside = inPage(x, y);
         const mods = modifiers(event);
@@ -263,10 +294,34 @@ protected:
 
     override void handleScroll(ref ScrollEvent event)
     {
-        const x = event.x - _left, y = event.y - _top;
-        if (!_browser || !_active || !inPage(x, y))
+        if (!_browser || !_active)
             return;
-        mw_scroll(_browser, x, y, event.deltaX, event.deltaY, modifiers(event));
+        const x = event.x - _left, y = event.y - _top;
+        if (event.fingersLifted)
+        {
+            // WebKit glides on from here itself, as it does in a browser on Wayland
+            if (_touchpadScrolling)
+                mw_scroll(_browser, MW_SCROLL_STOP, _lastScrollX, _lastScrollY, 0, 0, modifiers(event));
+            _touchpadScrolling = false;
+            event.consume();
+            return;
+        }
+        if (!inPage(x, y))
+            return;
+        if (event.device == ScrollDevice.wheel)
+        {
+            // In notches, which WebKit turns into lines as a browser does
+            mw_scroll(_browser, MW_SCROLL_WHEEL, x, y, event.deltaX / Theme.scroll_step,
+                      event.deltaY / Theme.scroll_step, modifiers(event));
+        }
+        else
+        {
+            // Following the fingers, point for point
+            mw_scroll(_browser, MW_SCROLL_TOUCHPAD, x, y, event.deltaX, event.deltaY, modifiers(event));
+            _touchpadScrolling = true;
+            _lastScrollX = x;
+            _lastScrollY = y;
+        }
         event.consume();
     }
 
@@ -274,15 +329,35 @@ private:
     enum Navigation { none, url, html }
     Navigation _pending;
     string _content, _baseUrl;
-    bool _closed, _active, _overPage, _watching;
+    bool _closed, _active, _overPage, _watching, _touchpadScrolling;
+    float _lastScrollX = 0, _lastScrollY = 0;
     MWView* _browser;
     Tvg_Paint _holder, _picture;
-    WGPUTexture _texture;
-    WGPUDevice _textureDevice;
+    string _cursorName;
     ulong _serial;
-    float _left, _top, _innerWidth, _innerHeight;
+    float _left = 0, _top = 0, _innerWidth = 0, _innerHeight = 0;
     float _scale = 1, _sentScale = 1;
     uint _width, _height, _sentWidth, _sentHeight, _shownWidth, _shownHeight;
+
+    // A frame handed over and not yet said to be on the screen: see WebLoop
+    bool _awaiting, _painted;
+    MonoTime _handedOver;
+    // Frames WebKit drew into that are shown no longer, by mw_frame_shown's ticket, waiting for the
+    // GPU work that may still read them: handed back once WebLoop's generation is done
+    struct Held { ulong ticket, generation; }
+    Held[] _held;
+
+    // The pictures of WebKit's GPU buffers, which it draws into in turn: one each, kept, so showing
+    // the next is only swapping which is in the holder
+    struct TexturePicture { WGPUTexture texture; Tvg_Paint picture; uint width, height; }
+    enum maxPictures = 6;
+    TexturePicture[maxPictures] _pictures;
+
+    // On the WebGPU renderer without zero copy: one texture, shared memory frames copied into it
+    WGPUTexture _texture;
+    WGPUDevice _textureDevice;
+    Tvg_Paint _texturePicture;
+    ubyte[] _repacked; // a frame's rows, without the padding ThorVG's raw pictures can't skip
 
     void queue(Navigation kind, string content, string baseUrl = null)
     {
@@ -312,6 +387,35 @@ private:
         _content = _baseUrl = null;
     }
 
+    /// Sets up WebKit's platform with the device this window draws with, once, for every view.
+    bool startPlatform()
+    {
+        if (webLoop)
+            return true;
+        WGPUInstance instance;
+        WGPUAdapter adapter;
+        WGPUDevice device;
+        WGPUQueue gpuQueue;
+        const gpu = scene && sharedDevice(scene.renderer, instance, adapter, device, gpuQueue);
+        if (!mw_init(gpu ? cast(void*) device : null))
+            return false;
+        webLoop = new WebLoop(gpu ? device : null, gpu ? gpuQueue : null);
+        return true;
+    }
+
+    /// Tells WebKit about the display the window's on, for requestAnimationFrame and media queries.
+    void describeScreen() nothrow @nogc
+    {
+        if (!scene || !scene.nativeWindow)
+            return;
+        const mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(cast(SDL_Window*) scene.nativeWindow));
+        if (!mode)
+            return;
+        const refresh = mode.refresh_rate > 0 ? cast(int) lround(mode.refresh_rate * 1000) : 0;
+        if (webLoop.screen(mode.w, mode.h, _scale, refresh))
+            mw_screen(mode.w, mode.h, _scale, refresh);
+    }
+
     bool shouldBeActive() nothrow @nogc
     {
         if (!_holder || !_width || !_height)
@@ -327,110 +431,294 @@ private:
         return x >= 0 && x < _innerWidth && y >= 0 && y < _innerHeight;
     }
 
+    /// Puts `picture` in the holder in place of what was there. The holder takes a reference.
+    void swapPicture(Tvg_Paint picture, uint width, uint height) nothrow @nogc
+    {
+        // The same one drawn into again is redrawn as any frame is: invalidate(), then paint()'s
+        // transform marks it changed
+        if (_picture !is picture)
+        {
+            if (_picture)
+                tvg_scene_remove(_holder, _picture);
+            _picture = picture;
+            tvg_scene_add(_holder, picture);
+        }
+        _shownWidth = width;
+        _shownHeight = height;
+    }
+
     void clearFrame() nothrow @nogc
     {
-        if (_picture)
+        if (_picture && _holder)
         {
             tvg_scene_remove(_holder, _picture);
-            _picture = null;
             invalidate();
         }
+        _picture = null;
+        forgetPictures();
         releaseTexture();
+    }
+
+    void forgetPictures() nothrow @nogc
+    {
+        foreach (ref cached; _pictures)
+            if (cached.picture)
+            {
+                tvg_paint_unref(cached.picture, true);
+                wgpuTextureRelease(cached.texture);
+                cached = TexturePicture.init;
+            }
     }
 
     void releaseTexture() nothrow @nogc
     {
+        if (_texturePicture)
+            tvg_paint_unref(_texturePicture, true);
         if (_texture)
             wgpuTextureRelease(_texture);
+        _texturePicture = null;
         _texture = null;
         _textureDevice = null;
     }
 
-    void showFrame(MWFrame frame) nothrow @nogc
+    void showFrame(MWFrame frame)
     {
-        if (_serial == frame.serial || !frame.pixels)
+        if (_serial == frame.serial || (!frame.texture && !frame.pixels))
             return;
-        version (LittleEndian)
+        const consecutive = frame.serial == _serial + 1;
+        bool shown;
+        if (frame.texture)
+            shown = showTexture(cast(WGPUTexture) frame.texture, frame.width, frame.height);
+        else
         {
-            if (uploadFrame(frame))
-            {
-                _serial = frame.serial;
-                invalidate();
-                return;
-            }
+            version (LittleEndian)
+                shown = uploadFrame(frame, consecutive);
+            if (!shown)
+                shown = copyFrame(frame);
+            // Copied, so WebKit can draw into that memory again straight away
+            mw_frame_copied(_browser);
         }
-        // On other renderers, ThorVG copies the pixels before WPE's buffer is reused.
-        auto picture = tvg_picture_new();
-        if (tvg_picture_load_raw(picture, frame.pixels, frame.width, frame.height,
-                                TVG_COLORSPACE_ARGB8888, true) != TVG_RESULT_SUCCESS)
-        {
-            tvg_paint_rel(picture);
-            return;
-        }
-        clearFrame();
-        _picture = picture;
         _serial = frame.serial;
-        _shownWidth = frame.width;
-        _shownHeight = frame.height;
-        tvg_scene_add(_holder, _picture);
+        if (!shown)
+        {
+            // Nothing to show it with: said to be shown regardless, or WebKit would wait for good
+            _awaiting = true;
+            _painted = true;
+            webLoop.play();
+            return;
+        }
+        _awaiting = true;
+        _painted = false;
+        _handedOver = MonoTime.currTime;
+        webLoop.play();
         invalidate();
     }
 
-    bool uploadFrame(MWFrame frame) nothrow @nogc
+    /// Shows one of WebKit's GPU buffers, as it is: no copy.
+    bool showTexture(WGPUTexture texture, uint width, uint height) nothrow @nogc
+    {
+        size_t slot = maxPictures;
+        foreach (i, ref cached; _pictures)
+            if (cached.texture is texture && cached.width == width && cached.height == height)
+                slot = i;
+        if (slot == maxPictures)
+        {
+            // A buffer not seen before: in place of one not in the holder, a stale size's first
+            foreach (i, ref cached; _pictures)
+                if (!cached.picture)
+                {
+                    slot = i;
+                    break;
+                }
+            if (slot == maxPictures)
+                foreach (i, ref cached; _pictures)
+                    if (cached.picture !is _picture && (slot == maxPictures
+                        || (cached.width != width || cached.height != height)))
+                        slot = i;
+            if (slot == maxPictures)
+                return false;
+
+            auto picture = tvg_picture_new();
+            if (tvg_picture_load_texture(picture, cast(void*) texture, width, height,
+                                         TVG_COLORSPACE_ARGB8888) != TVG_RESULT_SUCCESS)
+            {
+                tvg_paint_rel(picture);
+                return false;
+            }
+            releaseTexture(); // from shared memory frames before this one
+            if (_pictures[slot].picture)
+            {
+                tvg_paint_unref(_pictures[slot].picture, true);
+                wgpuTextureRelease(_pictures[slot].texture);
+            }
+            // WebKit lets go of its buffer when it likes: the picture keeps the texture it draws
+            wgpuTextureAddRef(texture);
+            tvg_paint_ref(picture);
+            _pictures[slot] = TexturePicture(texture, picture, width, height);
+        }
+        swapPicture(_pictures[slot].picture, width, height);
+        return true;
+    }
+
+    /// Copies what changed of a shared memory frame into a texture on the WebGPU renderer's device.
+    bool uploadFrame(MWFrame frame, bool consecutive) nothrow @nogc
     {
         WGPUInstance instance;
         WGPUAdapter adapter;
         WGPUDevice device;
-        WGPUQueue queue;
-        if (!sharedDevice(scene.renderer, instance, adapter, device, queue))
+        WGPUQueue gpuQueue;
+        if (!scene || !sharedDevice(scene.renderer, instance, adapter, device, gpuQueue))
             return false;
 
-        auto size = WGPUExtent3D(frame.width, frame.height, 1);
-        if (!_texture || _textureDevice != device || _shownWidth != frame.width || _shownHeight != frame.height)
+        // The damage is what changed since the frame before, which only the texture holds if it
+        // was given that frame, the same size
+        bool whole = !consecutive;
+        if (!_texture || _textureDevice != device || _shownWidth != frame.width || _shownHeight != frame.height
+            || _picture !is _texturePicture)
         {
             WGPULimits limits;
             if (wgpuDeviceGetLimits(device, &limits) != WGPUStatus_Success
                 || frame.width > limits.maxTextureDimension2D || frame.height > limits.maxTextureDimension2D)
                 return false;
-
-            WGPUTextureDescriptor descriptor;
-            descriptor.usage = WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding;
-            descriptor.dimension = WGPUTextureDimension_2D;
-            descriptor.size = size;
-            descriptor.format = WGPUTextureFormat_BGRA8Unorm;
-            descriptor.mipLevelCount = 1;
-            descriptor.sampleCount = 1;
-            auto texture = wgpuDeviceCreateTexture(device, &descriptor);
-            if (!texture)
-                return false;
-
-            auto picture = tvg_picture_new();
-            if (tvg_picture_load_texture(picture, cast(void*) texture, frame.width, frame.height,
-                                         TVG_COLORSPACE_ARGB8888) != TVG_RESULT_SUCCESS)
+            if (!_texture || _textureDevice != device || _shownWidth != frame.width || _shownHeight != frame.height)
             {
-                tvg_paint_rel(picture);
-                wgpuTextureRelease(texture);
-                return false;
+                WGPUTextureDescriptor descriptor;
+                descriptor.usage = WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding;
+                descriptor.dimension = WGPUTextureDimension_2D;
+                descriptor.size = WGPUExtent3D(frame.width, frame.height, 1);
+                descriptor.format = WGPUTextureFormat_BGRA8Unorm;
+                descriptor.mipLevelCount = 1;
+                descriptor.sampleCount = 1;
+                auto texture = wgpuDeviceCreateTexture(device, &descriptor);
+                if (!texture)
+                    return false;
+
+                auto picture = tvg_picture_new();
+                if (tvg_picture_load_texture(picture, cast(void*) texture, frame.width, frame.height,
+                                             TVG_COLORSPACE_ARGB8888) != TVG_RESULT_SUCCESS)
+                {
+                    tvg_paint_rel(picture);
+                    wgpuTextureRelease(texture);
+                    return false;
+                }
+                if (_picture)
+                    tvg_scene_remove(_holder, _picture);
+                _picture = null;
+                forgetPictures();
+                releaseTexture();
+                tvg_paint_ref(picture);
+                _texture = texture;
+                _texturePicture = picture;
+                _textureDevice = device;
             }
-
-            clearFrame();
-            _picture = picture;
-            _texture = texture;
-            _textureDevice = device;
-            _shownWidth = frame.width;
-            _shownHeight = frame.height;
-            tvg_scene_add(_holder, _picture);
+            swapPicture(_texturePicture, frame.width, frame.height);
+            whole = true;
         }
+        else
+            swapPicture(_texturePicture, frame.width, frame.height);
 
+        uint x = 0, y = 0, w = frame.width, h = frame.height;
+        if (!whole)
+        {
+            x = min(frame.damage_x, frame.width);
+            y = min(frame.damage_y, frame.height);
+            w = min(frame.damage_width, frame.width - x);
+            h = min(frame.damage_height, frame.height - y);
+            if (!w || !h)
+                return true;
+        }
         WGPUTexelCopyTextureInfo target;
         target.texture = _texture;
+        target.origin = WGPUOrigin3D(x, y, 0);
         target.aspect = WGPUTextureAspect_All;
         WGPUTexelCopyBufferLayout layout;
-        layout.bytesPerRow = frame.width * 4;
-        layout.rowsPerImage = frame.height;
-        wgpuQueueWriteTexture(queue, &target, frame.pixels, cast(size_t) layout.bytesPerRow * frame.height,
+        layout.bytesPerRow = frame.stride;
+        layout.rowsPerImage = h;
+        auto size = WGPUExtent3D(w, h, 1);
+        const first = cast(const(ubyte)*) frame.pixels + cast(size_t) y * frame.stride + cast(size_t) x * 4;
+        wgpuQueueWriteTexture(gpuQueue, &target, first, cast(size_t) (h - 1) * frame.stride + cast(size_t) w * 4,
                               &layout, &size);
         return true;
+    }
+
+    /// Copies a shared memory frame into a picture of ThorVG's own, for the other renderers.
+    bool copyFrame(MWFrame frame)
+    {
+        const(void)* pixels = frame.pixels;
+        const row = cast(size_t) frame.width * 4;
+        if (frame.stride != row)
+        {
+            _repacked.length = row * frame.height;
+            foreach (r; 0 .. frame.height)
+                _repacked[r * row .. (r + 1) * row] =
+                    (cast(const(ubyte)*) frame.pixels)[r * frame.stride .. r * frame.stride + row];
+            pixels = _repacked.ptr;
+        }
+        auto picture = tvg_picture_new();
+        if (tvg_picture_load_raw(picture, cast(uint*) pixels, frame.width, frame.height,
+                                 TVG_COLORSPACE_ARGB8888, true) != TVG_RESULT_SUCCESS)
+        {
+            tvg_paint_rel(picture);
+            return false;
+        }
+        if (_picture)
+            tvg_scene_remove(_holder, _picture);
+        _picture = null;
+        forgetPictures();
+        releaseTexture();
+        swapPicture(picture, frame.width, frame.height);
+        return true;
+    }
+
+    /*
+        Called by WebLoop every pulse. The frame painted last time round has been presented since:
+        WebKit is told, and starts on the next one. Unshown for too long -- the window's hidden, say,
+        and nothing's drawn -- it's told all the same, as a compositor tells a hidden window.
+    */
+    bool acknowledge(MonoTime now, ulong generation) nothrow
+    {
+        if (!_browser || !_awaiting)
+            return false;
+        if (!_painted && _active && now - _handedOver < 100.msecs)
+            return false;
+        _awaiting = _painted = false;
+        const ticket = mw_frame_shown(_browser);
+        if (_held.length && _held[$ - 1].ticket == ticket)
+            _held[$ - 1].generation = generation;
+        else
+            _held ~= Held(ticket, generation);
+        return true;
+    }
+
+    /// Hands back the buffers the GPU has finished with: those shown before `finished` was submitted.
+    void handBack(ulong finished) nothrow @nogc
+    {
+        size_t done;
+        while (done < _held.length && _held[done].generation <= finished)
+            done++;
+        if (!done)
+            return;
+        mw_frame_done(_browser, _held[done - 1].ticket);
+        _held = _held[done .. $];
+    }
+
+    bool holding() const nothrow @nogc
+    {
+        return _awaiting || _held.length;
+    }
+
+    /// Leaving the window: whatever's shown is done with, once the GPU is.
+    void letGoOfFrames()
+    {
+        if (_awaiting)
+        {
+            _awaiting = _painted = false;
+            mw_frame_shown(_browser);
+        }
+        if (webLoop)
+            webLoop.finishGpuWork();
+        _held = null;
+        mw_frame_done(_browser, ulong.max);
     }
 
     void checkForChanges()
@@ -440,7 +728,7 @@ private:
             || _location != fromStringz(state.uri) || _title != fromStringz(state.title)
             || _loadError != fromStringz(state.error) || _loading != state.loading
             || _progress != state.progress || _canGoBack != state.can_go_back
-            || _canGoForward != state.can_go_forward)
+            || _canGoForward != state.can_go_forward || _cursorName != fromStringz(state.cursor))
             requestUpdate();
     }
 
@@ -450,6 +738,12 @@ private:
         const currentLocation = fromStringz(state.uri);
         const currentTitle = fromStringz(state.title);
         const currentError = fromStringz(state.error);
+        const currentCursor = fromStringz(state.cursor);
+        if (_cursorName != currentCursor)
+        {
+            _cursorName = currentCursor.idup;
+            setCursor(cursorFor(_cursorName));
+        }
         // A property listener can navigate or close the view. Copy changed strings before
         // notifying any listener, since WebKit owns the strings returned by mw_state.
         const nextLocation = _location == currentLocation ? _location : currentLocation.idup;
@@ -462,6 +756,32 @@ private:
         if (!_closed) _setCanGoBack(state.can_go_back);
         if (!_closed) _setCanGoForward(state.can_go_forward);
         if (!_closed) _setLoading(state.loading);
+    }
+}
+
+/// The pointer shape for a CSS cursor name, as WebKit gives it, among the shapes Mayfair has.
+private Cursor cursorFor(const(char)[] name) pure nothrow @nogc
+{
+    switch (name)
+    {
+        case "pointer":
+            return Cursor.hand;
+        case "text": case "vertical-text":
+            return Cursor.text;
+        case "crosshair": case "cell":
+            return Cursor.crosshair;
+        case "wait": case "progress":
+            return Cursor.wait;
+        case "move": case "all-scroll": case "grab": case "grabbing":
+            return Cursor.move;
+        case "not-allowed": case "no-drop":
+            return Cursor.notAllowed;
+        case "ew-resize": case "col-resize": case "e-resize": case "w-resize":
+            return Cursor.resizeHorizontal;
+        case "ns-resize": case "row-resize": case "n-resize": case "s-resize":
+            return Cursor.resizeVertical;
+        default:
+            return Cursor.default_;
     }
 }
 
@@ -484,24 +804,60 @@ private uint modifiers(E)(ref E event) nothrow @nogc
 
 private WebLoop webLoop;
 
+/// The GPU work submitted before each generation, done: written by wgpu-native's callback.
+private shared ulong finishedGeneration;
+
+private extern (C) void mayfairWebGpuDone(WGPUQueueWorkDoneStatus status, WGPUStringView, void* generation,
+                                          void*) nothrow @nogc
+{
+    // A lost device counts as done: nothing will read the buffers again
+    const g = cast(ulong) cast(size_t) generation;
+    if (g > atomicLoad(finishedGeneration))
+        atomicStore(finishedGeneration, g);
+}
+
+/// Has the web loop pump: called on a thread of WebKit's platform glue, or on the UI thread.
+private extern (C) void mayfairWebWake(void* notifier) nothrow @nogc
+{
+    (cast(Notifier) notifier).signal();
+}
+
+/*
+    Drives every WebView. GLib's work for the UI thread -- WebKit's messages from its web and GPU
+    processes, its timers -- is waited for on a thread of web.c's, which signals the Notifier;
+    nothing polls. While a frame is on its way to the screen, the animation runs a pulse a frame to
+    tell WebKit once it's there, and to hand back the buffers the GPU has stopped reading.
+*/
 private final class WebLoop : Animation
 {
     WebView[] mountedViews;
-    MonoTime nextPump;
+    Notifier notifier;
+    WGPUDevice device;
+    WGPUQueue queue;
+    ulong generation;
+    int screenWidth, screenHeight, screenRefresh;
+    float screenScale = 0;
 
-    this()
+    this(WGPUDevice device, WGPUQueue queue)
     {
+        this.device = device;
+        this.queue = queue;
         cycleDuration(1.msecs);
         cycleCount(Animation.indefinite);
+        notifier = new Notifier(&pump);
+        // web.c holds the Notifier by a pointer the collector can't see: rooted for the program's life
+        GC.addRoot(cast(void*) notifier);
+        mw_set_wake(&mayfairWebWake, cast(void*) notifier);
+        notifier.signal();
     }
 
     void watch(WebView view)
     {
         mountedViews ~= view;
-        play();
+        notifier.signal();
     }
 
-    void unwatch(WebView view)
+    void unwatch(WebView view) nothrow @nogc
     {
         foreach (i, mounted; mountedViews)
         {
@@ -515,20 +871,65 @@ private final class WebLoop : Animation
         }
     }
 
-    override Duration untilNextPulse() const nothrow @nogc
+    /// Whether the screen's changed since it was last described to WebKit.
+    bool screen(int width, int height, float scale, int refresh) nothrow @nogc
     {
-        const now = MonoTime.currTime;
-        return nextPump > now ? nextPump - now : Duration.zero;
+        if (width == screenWidth && height == screenHeight && scale == screenScale && refresh == screenRefresh)
+            return false;
+        screenWidth = width;
+        screenHeight = height;
+        screenScale = scale;
+        screenRefresh = refresh;
+        return true;
+    }
+
+    /// Waits for everything submitted to the GPU so far.
+    void finishGpuWork() nothrow @nogc
+    {
+        if (device)
+            wgpuDevicePoll(device, true, null);
+    }
+
+    /// What WebKit has for the UI thread, then which views have something new to show.
+    void pump()
+    {
+        mw_pump();
+        // By index: an update a check asks for can't run now, but a listener can close a view
+        for (size_t i = 0; i < mountedViews.length; i++)
+            mountedViews[i].checkForChanges();
     }
 
     override void step(double fraction)
     {
-        // Count the time spent drawing and presenting toward the next GLib poll.
-        // Mayfair still paces its loop to the window's refresh rate.
-        nextPump = MonoTime.currTime + 8.msecs;
-        if (!mw_pump())
-            stop();
+        const now = MonoTime.currTime;
+        bool shown;
         foreach (view; mountedViews)
-            view.checkForChanges();
+            shown |= view.acknowledge(now, generation + 1);
+        if (shown)
+        {
+            generation++;
+            if (device)
+            {
+                // Done once everything submitted so far is: the frames that read the old buffers too
+                WGPUQueueWorkDoneCallbackInfo done;
+                done.mode = WGPUCallbackMode_AllowProcessEvents;
+                done.callback = &mayfairWebGpuDone;
+                done.userdata1 = cast(void*) cast(size_t) generation;
+                wgpuQueueOnSubmittedWorkDone(queue, done);
+            }
+            else
+                atomicStore(finishedGeneration, generation); // drawn on the CPU: nothing's in flight
+        }
+        if (device)
+            wgpuDevicePoll(device, false, null);
+        const finished = atomicLoad(finishedGeneration);
+        bool holding;
+        foreach (view; mountedViews)
+        {
+            view.handBack(finished);
+            holding |= view.holding();
+        }
+        if (!holding)
+            stop();
     }
 }
