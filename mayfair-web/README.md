@@ -79,8 +79,10 @@ dub run --compiler=ldc2
 dub run --compiler=ldc2 -- https://webkit.org/
 ```
 
-The shared-memory backend supplies frames to Mayfair for compositing. It works in both Wayland
-and X11 windows. Use Ctrl+Tab or Ctrl+Shift+Tab to move focus out of the page. The widget
+The shared-memory backend supplies frames to Mayfair for compositing. With WebGPU, Mayfair
+uploads frames to a texture that is reused until the frame size changes. This works with the
+same WPE WebKit build. The widget runs in both Wayland and X11 windows. Use Ctrl+Tab or
+Ctrl+Shift+Tab to move focus out of the page. The widget
 currently handles mouse, wheel and physical-key input. Native file pickers, downloads,
 popup windows, input method composition and the page's accessibility tree are outside the
 current integration.

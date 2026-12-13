@@ -17,13 +17,13 @@ than uploading, and releases it rather than destroying it. Other engines can't d
 +     *
 +     * Nothing is copied: the texture is drawn as it is each time the canvas is drawn, so what's
 +     * drawn into it after shows the next time. The picture holds a reference to it. Its colours are
-+     * read as not premultiplied, as for ABGR8888S, whose format it must be in (RGBA8Unorm); and
-+     * other canvases can't draw it.
++     * read as straight RGBA8Unorm (ABGR8888S) or premultiplied BGRA8Unorm (ARGB8888).
++     * Other canvases can't draw it.
 +     *
 +     * @param[in] texture The WGPUTexture.
 +     * @param[in] w The width of the texture in pixels.
 +     * @param[in] h The height of the texture in pixels.
-+     * @param[in] cs ColorSpace::ABGR8888S.
++     * @param[in] cs ColorSpace::ABGR8888S or ColorSpace::ARGB8888.
 +     *
 +     * @note Experimental API: Mayfair's
 +     */
@@ -42,7 +42,7 @@ than uploading, and releases it rather than destroying it. Other engines can't d
 +
 +/*!
 +* @brief Loads a GPU texture to draw as the picture: for a WgCanvas only, a WGPUTexture on its device,
-+* in RGBA8Unorm, read as not premultiplied (TVG_COLORSPACE_ABGR8888S). Nothing's copied: whatever's
++* in straight RGBA8Unorm (ABGR8888S) or premultiplied BGRA8Unorm (ARGB8888). Whatever's
 +* drawn into the texture shows the next time the canvas is drawn.
 +*
 +* @note Experimental API: Mayfair's
@@ -91,7 +91,7 @@ than uploading, and releases it rather than destroying it. Other engines can't d
 +    surface.h = h;
 +    surface.cs = cs;
 +    surface.channelSize = sizeof(uint32_t);
-+    surface.premultiplied = false;
++    surface.premultiplied = (cs == ColorSpace::ARGB8888);
 +
 +    return true;
 +}

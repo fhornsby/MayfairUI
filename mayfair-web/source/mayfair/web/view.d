@@ -10,9 +10,11 @@ import mayfair.animation.animation;
 import mayfair.layout;
 import mayfair.properties;
 import mayfair.renderers.thorvg;
+import mayfair.renderers.webgpu : sharedDevice;
 import mayfair.widgets.input;
 import mayfair.widgets.widget;
 import mayfair_web_c;
+import webgpu_c;
 
 /// A WPE WebKit browser with its own in-memory browsing session. It starts when first laid out
 /// in a window. Use load() for a URL or loadContent() for HTML supplied by the app.
@@ -119,6 +121,7 @@ protected:
         _width = _height = 0;
         _sentWidth = _sentHeight = 0;
         _holder = _picture = null;
+        releaseTexture();
     }
 
     override void laidOut(float x, float y, float w, float h) nothrow @nogc
@@ -274,6 +277,8 @@ private:
     bool _closed, _active, _overPage, _watching;
     MWView* _browser;
     Tvg_Paint _holder, _picture;
+    WGPUTexture _texture;
+    WGPUDevice _textureDevice;
     ulong _serial;
     float _left, _top, _innerWidth, _innerHeight;
     float _scale = 1, _sentScale = 1;
@@ -330,13 +335,31 @@ private:
             _picture = null;
             invalidate();
         }
+        releaseTexture();
+    }
+
+    void releaseTexture() nothrow @nogc
+    {
+        if (_texture)
+            wgpuTextureRelease(_texture);
+        _texture = null;
+        _textureDevice = null;
     }
 
     void showFrame(MWFrame frame) nothrow @nogc
     {
         if (_serial == frame.serial || !frame.pixels)
             return;
-        // ThorVG retains its own copy. WPE can reuse this buffer at the next GLib iteration.
+        version (LittleEndian)
+        {
+            if (uploadFrame(frame))
+            {
+                _serial = frame.serial;
+                invalidate();
+                return;
+            }
+        }
+        // On other renderers, ThorVG copies the pixels before WPE's buffer is reused.
         auto picture = tvg_picture_new();
         if (tvg_picture_load_raw(picture, frame.pixels, frame.width, frame.height,
                                 TVG_COLORSPACE_ARGB8888, true) != TVG_RESULT_SUCCESS)
@@ -351,6 +374,63 @@ private:
         _shownHeight = frame.height;
         tvg_scene_add(_holder, _picture);
         invalidate();
+    }
+
+    bool uploadFrame(MWFrame frame) nothrow @nogc
+    {
+        WGPUInstance instance;
+        WGPUAdapter adapter;
+        WGPUDevice device;
+        WGPUQueue queue;
+        if (!sharedDevice(scene.renderer, instance, adapter, device, queue))
+            return false;
+
+        auto size = WGPUExtent3D(frame.width, frame.height, 1);
+        if (!_texture || _textureDevice != device || _shownWidth != frame.width || _shownHeight != frame.height)
+        {
+            WGPULimits limits;
+            if (wgpuDeviceGetLimits(device, &limits) != WGPUStatus_Success
+                || frame.width > limits.maxTextureDimension2D || frame.height > limits.maxTextureDimension2D)
+                return false;
+
+            WGPUTextureDescriptor descriptor;
+            descriptor.usage = WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding;
+            descriptor.dimension = WGPUTextureDimension_2D;
+            descriptor.size = size;
+            descriptor.format = WGPUTextureFormat_BGRA8Unorm;
+            descriptor.mipLevelCount = 1;
+            descriptor.sampleCount = 1;
+            auto texture = wgpuDeviceCreateTexture(device, &descriptor);
+            if (!texture)
+                return false;
+
+            auto picture = tvg_picture_new();
+            if (tvg_picture_load_texture(picture, cast(void*) texture, frame.width, frame.height,
+                                         TVG_COLORSPACE_ARGB8888) != TVG_RESULT_SUCCESS)
+            {
+                tvg_paint_rel(picture);
+                wgpuTextureRelease(texture);
+                return false;
+            }
+
+            clearFrame();
+            _picture = picture;
+            _texture = texture;
+            _textureDevice = device;
+            _shownWidth = frame.width;
+            _shownHeight = frame.height;
+            tvg_scene_add(_holder, _picture);
+        }
+
+        WGPUTexelCopyTextureInfo target;
+        target.texture = _texture;
+        target.aspect = WGPUTextureAspect_All;
+        WGPUTexelCopyBufferLayout layout;
+        layout.bytesPerRow = frame.width * 4;
+        layout.rowsPerImage = frame.height;
+        wgpuQueueWriteTexture(queue, &target, frame.pixels, cast(size_t) layout.bytesPerRow * frame.height,
+                              &layout, &size);
+        return true;
     }
 
     void checkForChanges()
