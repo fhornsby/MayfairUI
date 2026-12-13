@@ -34,15 +34,28 @@ ends. Use `close()` to release the browser promptly when the app is done with it
 ## Build and run
 
 Install the [Mayfair build dependencies](../README.md) and the development packages providing
-`wpe-webkit-2.0` (WPE WebKit 2.40 or newer), `wpebackend-fdo-1.0` (1.10 or newer), and
-`wayland-server` via pkg-config. On Debian and Ubuntu these packages are
-`libwpewebkit-2.0-dev`, `libwpebackend-fdo-1.0-dev`, and `libwayland-dev`. The system WPE
-WebKit package also supplies the web and network subprocesses.
+`wpe-webkit-2.0` (WPE WebKit 2.40 or newer), `wpebackend-fdo-1.0` (1.10 or newer),
+`wayland-server`, and `sdl3` via pkg-config. The WPE WebKit runtime supplies the web and
+network subprocesses.
+
+On Debian 13, install the development packages with apt. Use LDC 1.41 or later for Mayfair.
+
+```sh
+sudo apt install libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev libwayland-dev libsdl3-dev
+```
+
+Ubuntu 26.04's standard repositories lack WPE WebKit and WPEBackend-fdo. For a quick
+test, use a Debian 13 desktop environment with the packages above. For an Ubuntu-native build,
+install libwpe, WPEBackend-fdo and WPE WebKit from upstream into a prefix that your compiler,
+pkg-config and runtime linker can find. The widget uses the libwpe backend API. Keep
+`ENABLE_WPE_LEGACY_API=ON` when building WPE WebKit 2.54.
+
+[Upstream source and release downloads](https://wpewebkit.org/about/get-wpe.html)
 
 ```sh
 cd mayfair-web/example
-dub run
-dub run -- https://webkit.org/
+dub run --compiler=ldc2
+dub run --compiler=ldc2 -- https://webkit.org/
 ```
 
 The shared-memory backend supplies frames to Mayfair for compositing. It works in both Wayland

@@ -7,8 +7,8 @@ if [ "$(uname -s)" != Linux ]; then
     exit 1
 fi
 
-if ! pkg-config --exists 'wpe-webkit-2.0 >= 2.40' 'wpebackend-fdo-1.0 >= 1.10' wayland-server sdl3; then
-    echo 'mayfair-web needs the WPE WebKit 2.0, WPEBackend-fdo, Wayland and SDL3 development packages. See mayfair-web/README.md.' >&2
+if ! pkg-config --print-errors --exists 'wpe-webkit-2.0 >= 2.40' 'wpebackend-fdo-1.0 >= 1.10' wayland-server sdl3; then
+    echo 'See mayfair-web/README.md for the development dependencies and distribution support.' >&2
     exit 1
 fi
 
