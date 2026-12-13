@@ -33,26 +33,47 @@ ends. Use `close()` to release the browser promptly when the app is done with it
 
 ## Build and run
 
-Install the [Mayfair build dependencies](../README.md) and the development packages providing
-`wpe-webkit-2.0` (WPE WebKit 2.40 or newer), `wpebackend-fdo-1.0` (1.10 or newer),
-`wayland-server`, and `sdl3` via pkg-config. The WPE WebKit runtime supplies the web and
-network subprocesses.
+Install the [Mayfair build dependencies](../README.md), including DUB and LDC 1.41 or later.
 
-On Debian 13, install the development packages with apt. Use LDC 1.41 or later for Mayfair.
+### Ubuntu 26.04
+
+Ubuntu 26.04's standard repositories lack WPE WebKit and WPEBackend-fdo. From the repository
+root, install the supporting development packages from Ubuntu and build and run the example
+in your desktop session.
+
+```sh
+./mayfair-web/native/ubuntu-wpe.sh --install-deps
+./mayfair-web/native/ubuntu-wpe.sh
+```
+
+The dependency step needs `sudo` and Ubuntu's `universe` repository. The build step runs as
+your user. It downloads and verifies the [upstream source releases](https://wpewebkit.org/about/get-wpe.html)
+and installs libwpe, WPEBackend-fdo, and WPE WebKit 2.54.4, including WebKit's subprocesses,
+under `mayfair-web/native/build/ubuntu-wpe/prefix`. Keep the prefix in place so WebKit can find
+its subprocesses. The first build takes time and needs several gigabytes of free disk space.
+It uses two build jobs by default. Set `CMAKE_BUILD_PARALLEL_LEVEL` to adjust that for your RAM.
+
+Run the script again to reuse the build. Pass a URL to open it at startup. If you are already
+in `mayfair-web/example`, use `../native/ubuntu-wpe.sh`.
+
+For another Mayfair app, run the script with `--build-only` and configure your shell before
+running DUB. From the Mayfair repository root, use these paths.
+
+```sh
+wpe_prefix="$PWD/mayfair-web/native/build/ubuntu-wpe/prefix"
+export PKG_CONFIG_PATH="$wpe_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+export LIBRARY_PATH="$wpe_prefix/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$wpe_prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+```
+
+### With distribution-provided WPE libraries
+
+The widget needs `wpe-webkit-2.0` (2.40 or newer) with the libwpe backend API enabled,
+`wpebackend-fdo-1.0` (1.10 or newer), `wayland-server`, and `sdl3` via pkg-config.
+On Debian 13 the development packages are available from apt.
 
 ```sh
 sudo apt install libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev libwayland-dev libsdl3-dev
-```
-
-Ubuntu 26.04's standard repositories lack WPE WebKit and WPEBackend-fdo. For a quick
-test, use a Debian 13 desktop environment with the packages above. For an Ubuntu-native build,
-install libwpe, WPEBackend-fdo and WPE WebKit from upstream into a prefix that your compiler,
-pkg-config and runtime linker can find. The widget uses the libwpe backend API. Keep
-`ENABLE_WPE_LEGACY_API=ON` when building WPE WebKit 2.54.
-
-[Upstream source and release downloads](https://wpewebkit.org/about/get-wpe.html)
-
-```sh
 cd mayfair-web/example
 dub run --compiler=ldc2
 dub run --compiler=ldc2 -- https://webkit.org/
