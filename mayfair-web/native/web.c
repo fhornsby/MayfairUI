@@ -42,9 +42,13 @@ static void export_shm(void *data, struct wpe_fdo_shm_exported_buffer *exported)
 
         wl_shm_buffer_begin_access(buffer);
         const unsigned char *source = wl_shm_buffer_get_data(buffer);
-        for (int y = 0; y < height; ++y)
-            memcpy(view->pixels + (size_t) y * width, source + (size_t) y * stride,
-                   (size_t) width * sizeof *view->pixels);
+        size_t row_bytes = (size_t) width * sizeof *view->pixels;
+        if (row_bytes == (size_t) stride) {
+            memcpy(view->pixels, source, count * sizeof *view->pixels);
+        } else {
+            for (int y = 0; y < height; ++y)
+                memcpy(view->pixels + (size_t) y * width, source + (size_t) y * stride, row_bytes);
+        }
         wl_shm_buffer_end_access(buffer);
         if (format == WL_SHM_FORMAT_XRGB8888) {
             for (size_t i = 0; i < count; ++i)

@@ -1,6 +1,6 @@
 module mayfair.web.view;
 
-import core.time : Duration, msecs;
+import core.time : Duration, MonoTime, msecs;
 import std.algorithm.comparison : min, max;
 import std.math : ceil;
 import std.string : fromStringz, toStringz;
@@ -128,7 +128,8 @@ protected:
         _innerWidth = max(0.0f, w - _left - YGNodeLayoutGetPadding(node, YGEdgeRight));
         _innerHeight = max(0.0f, h - _top - YGNodeLayoutGetPadding(node, YGEdgeBottom));
         const width = cast(uint) ceil(_innerWidth), height = cast(uint) ceil(_innerHeight);
-        const scale = scene ? min(5.0f, max(0.05f, scene.pixelScale)) : 1.0f;
+        // Render the page at display resolution, even if Mayfair supersamples the scene.
+        const scale = scene ? min(5.0f, max(0.05f, scene.scale)) : 1.0f;
         if (width != _width || height != _height || scale != _scale)
         {
             _width = width;
@@ -406,6 +407,7 @@ private WebLoop webLoop;
 private final class WebLoop : Animation
 {
     WebView[] mountedViews;
+    MonoTime nextPump;
 
     this()
     {
@@ -433,10 +435,17 @@ private final class WebLoop : Animation
         }
     }
 
-    override Duration untilNextPulse() const nothrow @nogc { return 16.msecs; }
+    override Duration untilNextPulse() const nothrow @nogc
+    {
+        const now = MonoTime.currTime;
+        return nextPump > now ? nextPump - now : Duration.zero;
+    }
 
     override void step(double fraction)
     {
+        // Count the time spent drawing and presenting toward the next GLib poll.
+        // Mayfair still paces its loop to the window's refresh rate.
+        nextPump = MonoTime.currTime + 8.msecs;
         if (!mw_pump())
             stop();
         foreach (view; mountedViews)
