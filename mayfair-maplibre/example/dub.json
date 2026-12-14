@@ -1,0 +1,9 @@
+{
+	"name": "maplibre-example",
+	"description": "A Mayfair window with an interactive MapLibre Native map",
+	"license": "MIT",
+	"targetType": "executable",
+	"dependencies": {
+		"mayfairui:mayfair-maplibre": { "path": "../.." }
+	}
+}

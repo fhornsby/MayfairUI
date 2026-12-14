@@ -1,0 +1,5 @@
+/.dub/
+/dub.selections.json
+/maplibre-example
+/libmayfair_maplibre.so
+/MapLibre-LICENSES.md

@@ -1,0 +1,19 @@
+{
+	"name": "mayfair-maplibre",
+	"description": "An interactive MapLibre Native map widget for Mayfair on Linux",
+	"license": "MIT",
+	"targetType": "library",
+	"dependencies": {
+		"mayfairui:mayfair": { "path": ".." }
+	},
+	"preGenerateCommands": ["\"$PACKAGE_DIR/native/build.sh\""],
+	"importPaths": ["source", "bindings"],
+	"cSourcePaths": ["bindings"],
+	"cImportPaths": ["native"],
+	"copyFiles-linux": ["native/build/libmayfair_maplibre.so", "native/build/MapLibre-LICENSES.md"],
+	"libs-linux": ["dl"],
+	"toolchainRequirements": {
+		"frontend": ">=2.111.0",
+		"gdc": "no"
+	}
+}
