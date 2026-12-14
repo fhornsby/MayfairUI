@@ -1,0 +1,9 @@
+{
+	"name": "web-example",
+	"description": "A small browser using Mayfair's WPE WebKit widget",
+	"license": "MIT",
+	"targetType": "executable",
+	"dependencies": {
+		"mayfairui:mayfair-web": { "path": "../.." }
+	}
+}
