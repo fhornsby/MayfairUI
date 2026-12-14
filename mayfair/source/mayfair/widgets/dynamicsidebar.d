@@ -357,6 +357,14 @@ private:
         _setSidebarOut(sidebarShown);
         if (_slide)
             _slide.stop();
+        if (!_positioned)
+        {
+            // Not laid out yet: there's nowhere to slide from, and the first arrange() puts it
+            // where it belongs. (Sliding from the unset NaNs left the page with no width.)
+            if (_sidebar) _sidebar.setVisible(sidebarShown);
+            childLayoutChanged();
+            return;
+        }
         const fromOut = _out, fromDock = _docked;
         const toOut = sidebarShown ? 1f : 0f, toDock = _collapsed || _sidebarHidden ? 0f : 1f;
         if (fromOut == toOut && fromDock == toDock)
