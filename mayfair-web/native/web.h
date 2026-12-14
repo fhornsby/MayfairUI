@@ -33,7 +33,27 @@ typedef struct {
     const char *uri, *title, *error, *cursor;
     double progress;
     bool loading, can_go_back, can_go_forward;
+    int find_matches; // of the text mw_find() looks for: -1 while it isn't, 0 if there are none
 } MWState;
+
+typedef enum {
+    MW_DOWNLOAD_RUNNING,
+    MW_DOWNLOAD_FINISHED,
+    MW_DOWNLOAD_FAILED,
+    MW_DOWNLOAD_CANCELLED
+} MWDownloadStatus;
+
+/*
+    A download, as mw_download() gives it. The strings are the download's own, good until the
+    next mw_pump() or until it's forgotten. path is NULL until WebKit has asked where to save it.
+*/
+typedef struct {
+    uint64_t id;
+    const char *uri, *path, *error;
+    double progress; // estimated, between 0 and 1
+    uint64_t received;
+    MWDownloadStatus status;
+} MWDownload;
 
 enum MWModifier {
     MW_CONTROL = 1 << 0,
@@ -82,7 +102,17 @@ void mw_screen(int width, int height, double scale, int refresh_mhz);
 */
 void mw_set_wake(void (*wake)(void *data), void *data);
 
-MWView *mw_create(void);
+/*
+    Where views created from now on keep cookies, logins, caches and what else sites store: in
+    data_dir and cache_dir, made if need be, one session shared by every view kept there. NULL, as
+    it starts, gives each view a session of its own, in memory, gone once the view is.
+*/
+void mw_set_storage(const char *data_dir, const char *cache_dir);
+/// The folder downloads are saved in, made if need be. NULL, as it starts, turns them down.
+void mw_set_download_folder(const char *folder);
+
+/// A view, in the storage mw_set_storage() set, or with a session of its own if ephemeral.
+MWView *mw_create(bool ephemeral);
 void mw_destroy(MWView *);
 void mw_destroy_later(MWView *);
 /// Does what WebKit has waiting on the UI thread. False once there are no views left.
@@ -108,6 +138,32 @@ void mw_back(MWView *);
 void mw_forward(MWView *);
 void mw_reload(MWView *);
 void mw_stop(MWView *);
+/// Zooms the page, text and pictures alike: 1 is 100%.
+void mw_zoom(MWView *, double level);
+/*
+    Finds text on the page, ignoring case and wrapping round, and highlights it. The same text again
+    goes on to the next match, or the one before if backwards. NULL or "" stops looking.
+    MWState.find_matches counts the matches.
+*/
+void mw_find(MWView *, const char *text, bool backwards);
+/*
+    A link the page asked to open in a new window -- target="_blank", window.open(), or a link
+    clicked with the middle button or Ctrl -- for the app to open as it sees fit, oldest first, or
+    NULL when there are none waiting. background is whether the click asked for it to open behind
+    (a middle or Ctrl click). Free it with mw_free().
+*/
+char *mw_take_new_window(MWView *, bool *background);
+void mw_free(void *);
+
+/// Changes whenever a download starts, moves on or ends: for the app to look again after mw_pump().
+uint64_t mw_downloads_changed(void);
+/// Downloads, oldest first: those running and those ended, until they're forgotten.
+unsigned mw_download_count(void);
+MWDownload mw_download(unsigned index);
+void mw_download_cancel(uint64_t id);
+/// Takes an ended download off the list. The file stays.
+void mw_download_forget(uint64_t id);
+
 bool mw_key(MWView *, uint32_t key, bool pressed, unsigned mods);
 /// x and y are in logical pixels from the page's top left.
 void mw_mouse(MWView *, enum MWMouseEvent, enum MWButton, float x, float y, unsigned mods);

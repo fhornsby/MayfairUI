@@ -20,6 +20,7 @@
 #include <drm_fourcc.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -54,7 +55,16 @@ struct MWView {
     WPERectangle damage;
     GArray *retired; // Retired: replaced on the screen, handed back once the GPU's done with them
     uint64_t ticket;
+
+    GQueue new_windows; // NewWindow: links the page asked to open in a new window, oldest first
+    char *find_text;    // what mw_find() last looked for, NULL once it's stopped
+    int find_matches;
 };
+
+typedef struct {
+    char *uri;
+    bool background;
+} NewWindow;
 
 typedef struct {
     WPEBuffer *buffer;
@@ -754,33 +764,286 @@ static void terminated(WebKitWebView *web, WebKitWebProcessTerminationReason rea
     view->error = g_strdup("The web page process stopped.");
 }
 
-static gboolean decide_policy(WebKitWebView *web, WebKitPolicyDecision *decision,
-                              WebKitPolicyDecisionType type, void *data)
+/* ---- Sessions and downloads ------------------------------------------------------------------ */
+
+static char *storage_data, *storage_cache, *download_folder;
+static WebKitNetworkSession *stored; // every view's that's kept in storage
+
+typedef struct {
+    uint64_t id;
+    WebKitDownload *download;
+    char *uri, *path, *error;
+    MWDownloadStatus status;
+} Download;
+
+static GPtrArray *downloads; // Download, oldest first
+static uint64_t downloads_serial, last_download_id;
+
+void mw_set_storage(const char *data_dir, const char *cache_dir)
 {
-    (void) web;
-    (void) data;
-    if (type != WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION)
-        return FALSE;
-    webkit_policy_decision_ignore(decision);
+    if (g_strcmp0(data_dir, storage_data) == 0 && g_strcmp0(cache_dir, storage_cache) == 0)
+        return;
+    g_free(storage_data);
+    g_free(storage_cache);
+    storage_data = g_strdup(data_dir);
+    storage_cache = g_strdup(cache_dir);
+    // Views already open keep the session they have
+    g_clear_object(&stored);
+}
+
+void mw_set_download_folder(const char *folder)
+{
+    g_free(download_folder);
+    download_folder = g_strdup(folder);
+}
+
+uint64_t mw_downloads_changed(void) { return downloads_serial; }
+unsigned mw_download_count(void) { return downloads ? downloads->len : 0; }
+
+MWDownload mw_download(unsigned index)
+{
+    if (!downloads || index >= downloads->len)
+        return (MWDownload) { 0 };
+    Download *d = g_ptr_array_index(downloads, index);
+    return (MWDownload) {
+        d->id, d->uri, d->path, d->error,
+        d->status == MW_DOWNLOAD_FINISHED ? 1 : webkit_download_get_estimated_progress(d->download),
+        webkit_download_get_received_data_length(d->download),
+        d->status
+    };
+}
+
+static Download *find_download(uint64_t id, unsigned *index)
+{
+    for (unsigned i = 0; downloads && i < downloads->len; ++i) {
+        Download *d = g_ptr_array_index(downloads, i);
+        if (d->id == id) {
+            if (index)
+                *index = i;
+            return d;
+        }
+    }
+    return NULL;
+}
+
+void mw_download_cancel(uint64_t id)
+{
+    Download *d = find_download(id, NULL);
+    if (d && d->status == MW_DOWNLOAD_RUNNING)
+        webkit_download_cancel(d->download);
+    poke();
+}
+
+static void free_download(void *data)
+{
+    Download *d = data;
+    g_signal_handlers_disconnect_by_data(d->download, d);
+    g_object_unref(d->download);
+    g_free(d->uri);
+    g_free(d->path);
+    g_free(d->error);
+    g_free(d);
+}
+
+void mw_download_forget(uint64_t id)
+{
+    unsigned i;
+    Download *d = find_download(id, &i);
+    if (!d || d->status == MW_DOWNLOAD_RUNNING)
+        return;
+    g_ptr_array_remove_index(downloads, i);
+    ++downloads_serial;
+}
+
+/// `name`, as a page suggested it, made safe to save in the downloads folder: no folders, no dot names.
+static char *file_name(const char *name)
+{
+    char *base = name && *name ? g_path_get_basename(name) : NULL;
+    if (!base || !*base || strcmp(base, ".") == 0 || strcmp(base, "..") == 0 || strcmp(base, G_DIR_SEPARATOR_S) == 0) {
+        g_free(base);
+        return g_strdup("download");
+    }
+    return base;
+}
+
+/// A path in `folder` for `name` that's not taken: "name.pdf", or "name (2).pdf" and so on.
+static char *free_path(const char *folder, const char *name)
+{
+    char *path = g_build_filename(folder, name, NULL);
+    const char *dot = strrchr(name, '.');
+    if (!dot || dot == name)
+        dot = name + strlen(name);
+    for (unsigned n = 2; g_file_test(path, G_FILE_TEST_EXISTS) && n < 10000; ++n) {
+        g_free(path);
+        char *numbered = g_strdup_printf("%.*s (%u)%s", (int) (dot - name), name, n, dot);
+        path = g_build_filename(folder, numbered, NULL);
+        g_free(numbered);
+    }
+    return path;
+}
+
+static gboolean download_destination(WebKitDownload *download, char *suggested, Download *d)
+{
+    if (!download_folder) {
+        webkit_download_cancel(download);
+        return TRUE;
+    }
+    g_mkdir_with_parents(download_folder, 0755);
+    char *name = file_name(suggested);
+    g_free(d->path);
+    d->path = free_path(download_folder, name);
+    g_free(name);
+    webkit_download_set_destination(download, d->path);
+    ++downloads_serial;
     return TRUE;
+}
+
+static void download_progress(WebKitDownload *download, guint64 length, Download *d)
+{
+    (void) download;
+    (void) length;
+    (void) d;
+    ++downloads_serial;
+}
+
+static void download_failed(WebKitDownload *download, GError *error, Download *d)
+{
+    (void) download;
+    if (g_error_matches(error, WEBKIT_DOWNLOAD_ERROR, WEBKIT_DOWNLOAD_ERROR_CANCELLED_BY_USER)) {
+        d->status = MW_DOWNLOAD_CANCELLED;
+    } else {
+        d->status = MW_DOWNLOAD_FAILED;
+        g_free(d->error);
+        d->error = g_strdup(error->message);
+    }
+    ++downloads_serial;
+}
+
+static void download_finished(WebKitDownload *download, Download *d)
+{
+    (void) download;
+    // Emitted after "failed" too: only a download that didn't fail has finished
+    if (d->status == MW_DOWNLOAD_RUNNING)
+        d->status = MW_DOWNLOAD_FINISHED;
+    ++downloads_serial;
 }
 
 static void download_started(WebKitNetworkSession *session, WebKitDownload *download, void *data)
 {
     (void) session;
     (void) data;
-    webkit_download_cancel(download);
+    if (!download_folder) {
+        webkit_download_cancel(download);
+        return;
+    }
+    if (!downloads)
+        downloads = g_ptr_array_new_with_free_func(free_download);
+    Download *d = g_new0(Download, 1);
+    d->id = ++last_download_id;
+    d->download = g_object_ref(download);
+    WebKitURIRequest *request = webkit_download_get_request(download);
+    d->uri = g_strdup(request ? webkit_uri_request_get_uri(request) : NULL);
+    d->status = MW_DOWNLOAD_RUNNING;
+    webkit_download_set_allow_overwrite(download, FALSE);
+    g_signal_connect(download, "decide-destination", G_CALLBACK(download_destination), d);
+    g_signal_connect(download, "received-data", G_CALLBACK(download_progress), d);
+    g_signal_connect(download, "failed", G_CALLBACK(download_failed), d);
+    g_signal_connect(download, "finished", G_CALLBACK(download_finished), d);
+    g_ptr_array_add(downloads, d);
+    ++downloads_serial;
 }
 
-MWView *mw_create(void)
+/// A session for a new view: the one kept in storage, or, if ephemeral or there's none, its own.
+static WebKitNetworkSession *session_for(bool ephemeral)
+{
+    if (ephemeral || !storage_data) {
+        WebKitNetworkSession *session = webkit_network_session_new_ephemeral();
+        g_signal_connect(session, "download-started", G_CALLBACK(download_started), NULL);
+        return session;
+    }
+    if (!stored) {
+        g_mkdir_with_parents(storage_data, 0700);
+        if (storage_cache)
+            g_mkdir_with_parents(storage_cache, 0700);
+        stored = webkit_network_session_new(storage_data, storage_cache);
+        // Cookies, and so logins, are kept too: they're the one thing a session keeps in memory by default
+        char *cookies = g_build_filename(storage_data, "cookies.sqlite", NULL);
+        webkit_cookie_manager_set_persistent_storage(webkit_network_session_get_cookie_manager(stored), cookies,
+                                                     WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE);
+        g_free(cookies);
+        g_signal_connect(stored, "download-started", G_CALLBACK(download_started), NULL);
+    }
+    return g_object_ref(stored);
+}
+
+/* ---- Views, continued ------------------------------------------------------------------------ */
+
+static void ask_for_window(MWView *view, const char *uri, bool background)
+{
+    if (!uri || !*uri)
+        return;
+    NewWindow *w = g_new(NewWindow, 1);
+    w->uri = g_strdup(uri);
+    w->background = background;
+    g_queue_push_tail(&view->new_windows, w);
+}
+
+static gboolean decide_policy(WebKitWebView *web, WebKitPolicyDecision *decision,
+                              WebKitPolicyDecisionType type, MWView *view)
+{
+    (void) web;
+    if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
+        // What WebKit can't show, it ignores, unless it's told to download it: for the top of a
+        // page, a download it is. (An attachment WebKit downloads already.)
+        WebKitResponsePolicyDecision *response = WEBKIT_RESPONSE_POLICY_DECISION(decision);
+        if (!webkit_response_policy_decision_is_main_frame_main_resource(response)
+            || webkit_response_policy_decision_is_mime_type_supported(response))
+            return FALSE;
+        if (download_folder)
+            webkit_policy_decision_download(decision);
+        else
+            webkit_policy_decision_ignore(decision);
+        return TRUE;
+    }
+
+    WebKitNavigationAction *action =
+        webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
+    // A link clicked with the middle button, or Ctrl, is for a new tab behind this one
+    const bool link = webkit_navigation_action_get_navigation_type(action) == WEBKIT_NAVIGATION_TYPE_LINK_CLICKED;
+    const guint button = webkit_navigation_action_get_mouse_button(action);
+    const guint mods = webkit_navigation_action_get_modifiers(action);
+    const bool behind = link && (button == 2 || (button == 1 && (mods & WPE_MODIFIER_KEYBOARD_CONTROL)));
+    if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION && !behind)
+        return FALSE;
+    // A new window, or a link for one: the app opens it as it sees fit
+    WebKitURIRequest *request = webkit_navigation_action_get_request(action);
+    ask_for_window(view, request ? webkit_uri_request_get_uri(request) : NULL, behind);
+    webkit_policy_decision_ignore(decision);
+    return TRUE;
+}
+
+static void found_text(WebKitFindController *find, guint matches, MWView *view)
+{
+    (void) find;
+    view->find_matches = matches > INT_MAX ? INT_MAX : (int) matches;
+}
+
+static void found_no_text(WebKitFindController *find, MWView *view)
+{
+    (void) find;
+    view->find_matches = 0;
+}
+
+MWView *mw_create(bool ephemeral)
 {
     if (!display)
         return NULL;
     MWView *view = g_new0(MWView, 1);
     view->scale = 1;
     view->retired = g_array_new(FALSE, FALSE, sizeof(Retired));
-    WebKitNetworkSession *session = webkit_network_session_new_ephemeral();
-    g_signal_connect(session, "download-started", G_CALLBACK(download_started), NULL);
+    view->find_matches = -1;
+    g_queue_init(&view->new_windows);
+    WebKitNetworkSession *session = session_for(ephemeral);
     view->web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display, "network-session", session, NULL);
     g_object_unref(session);
     view->wpe = webkit_web_view_get_wpe_view(view->web);
@@ -794,10 +1057,20 @@ MWView *mw_create(void)
     g_signal_connect(view->web, "load-changed", G_CALLBACK(started), view);
     g_signal_connect(view->web, "load-failed", G_CALLBACK(failed), view);
     g_signal_connect(view->web, "web-process-terminated", G_CALLBACK(terminated), view);
-    g_signal_connect(view->web, "decide-policy", G_CALLBACK(decide_policy), NULL);
+    g_signal_connect(view->web, "decide-policy", G_CALLBACK(decide_policy), view);
+    WebKitFindController *find = webkit_web_view_get_find_controller(view->web);
+    g_signal_connect(find, "found-text", G_CALLBACK(found_text), view);
+    g_signal_connect(find, "failed-to-find-text", G_CALLBACK(found_no_text), view);
     ++views;
     poke();
     return view;
+}
+
+static void free_new_window(void *data)
+{
+    NewWindow *w = data;
+    g_free(w->uri);
+    g_free(w);
 }
 
 void mw_destroy(MWView *view)
@@ -811,7 +1084,10 @@ void mw_destroy(MWView *view)
     g_clear_object(&view->latest);
     g_clear_object(&view->shown);
     view->wpe = NULL;
+    g_signal_handlers_disconnect_by_data(webkit_web_view_get_find_controller(view->web), view);
     g_object_unref(view->web);
+    g_queue_clear_full(&view->new_windows, free_new_window);
+    g_free(view->find_text);
     g_free(view->error);
     g_free(view->cursor);
     g_free(view);
@@ -875,7 +1151,8 @@ MWState mw_state(MWView *view)
         webkit_web_view_get_estimated_load_progress(web),
         webkit_web_view_is_loading(web),
         webkit_web_view_can_go_back(web),
-        webkit_web_view_can_go_forward(web)
+        webkit_web_view_can_go_forward(web),
+        view->find_matches
     };
 }
 
@@ -889,6 +1166,45 @@ void mw_back(MWView *view) { webkit_web_view_go_back(view->web); poke(); }
 void mw_forward(MWView *view) { webkit_web_view_go_forward(view->web); poke(); }
 void mw_reload(MWView *view) { webkit_web_view_reload(view->web); poke(); }
 void mw_stop(MWView *view) { webkit_web_view_stop_loading(view->web); poke(); }
+void mw_zoom(MWView *view, double level) { webkit_web_view_set_zoom_level(view->web, level); poke(); }
+
+void mw_find(MWView *view, const char *text, bool backwards)
+{
+    WebKitFindController *find = webkit_web_view_get_find_controller(view->web);
+    if (!text || !*text) {
+        if (view->find_text)
+            webkit_find_controller_search_finish(find);
+        g_clear_pointer(&view->find_text, g_free);
+        view->find_matches = -1;
+    } else if (view->find_text && strcmp(view->find_text, text) == 0) {
+        if (backwards)
+            webkit_find_controller_search_previous(find);
+        else
+            webkit_find_controller_search_next(find);
+    } else {
+        g_free(view->find_text);
+        view->find_text = g_strdup(text);
+        guint32 options = WEBKIT_FIND_OPTIONS_CASE_INSENSITIVE | WEBKIT_FIND_OPTIONS_WRAP_AROUND;
+        if (backwards)
+            options |= WEBKIT_FIND_OPTIONS_BACKWARDS;
+        webkit_find_controller_search(find, text, options, G_MAXUINT);
+    }
+    poke();
+}
+
+char *mw_take_new_window(MWView *view, bool *background)
+{
+    NewWindow *w = g_queue_pop_head(&view->new_windows);
+    if (!w)
+        return NULL;
+    char *uri = w->uri;
+    if (background)
+        *background = w->background;
+    g_free(w);
+    return uri;
+}
+
+void mw_free(void *data) { g_free(data); }
 
 /* ---- Input ----------------------------------------------------------------------------------- */
 

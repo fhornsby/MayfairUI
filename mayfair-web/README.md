@@ -28,8 +28,32 @@ Use `load(url)` to navigate and `loadContent(html, baseUrl)` for app-supplied HT
 
 Call widget methods on the Mayfair UI thread. The browser starts when laid out in a window
 and retains its page and history if detached and reattached, for example when switching tabs.
-Each widget uses an ephemeral session. Web storage and cookies are discarded when its session
-ends. Use `close()` to release the browser promptly when the app is done with it.
+Use `close()` to release the browser promptly when the app is done with it.
+
+### Sessions and storage
+
+By default each widget uses an ephemeral session: web storage and cookies are discarded when it
+closes. To keep them, call `WebView.storage(dataDir, cacheDir)` before the first widget starts.
+Every widget then shares one persistent session, with cookies in `dataDir/cookies.sqlite`. Call
+`setEphemeral(true)` before a widget starts to give it a session of its own that keeps nothing,
+for example in a private window.
+
+### Browser features
+
+- `zoom` scales the page; 1 is actual size.
+- `find(text, backwards)` highlights matches and moves to the next or previous one. `findMatches`
+  is the match count, or -1 when nothing is searched. `find(null)` clears the search.
+- `onNewWindow((url, background) { ... })` is called for links that ask for a new window: a
+  `target="_blank"` link, `window.open`, a middle click, or Ctrl+click (`background` is true for
+  the last two). The page itself doesn't navigate, so the app decides where the link opens.
+
+### Downloads
+
+Set `WebDownloads.folder` to save responses the page can't show, such as archives and disc
+images. Files go in that folder, renamed `name (2).ext` and so on if the name is taken. With no
+folder set, such responses are ignored. `WebDownloads.list` gives each download's URL, path,
+progress, bytes received and status. `cancel(id)` stops a download, `forget(id)` removes it from
+the list, and `WebDownloads.onChanged` is called when any of them changes.
 
 ## Build and run
 

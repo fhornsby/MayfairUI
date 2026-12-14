@@ -17,13 +17,19 @@ import mayfair.renderers.webgpu : sharedDevice;
 import mayfair.theme : Theme;
 import mayfair.widgets.input;
 import mayfair.widgets.widget;
-import mayfair.windowing.platform : Notifier;
+import mayfair.windowing.platform : Notifier, Platform;
 import mayfair_web_c;
 import webgpu_c;
 
 /*
     A WPE WebKit browser with its own in-memory browsing session. It starts when first laid out
     in a window. Use load() for a URL or loadContent() for HTML supplied by the app.
+
+    Each view has a session of its own, in memory, unless WebView.storage() has said where to keep
+    cookies, logins and caches, which every view created after it shares. Downloads are turned down
+    unless WebDownloads.folder() has said where to save them. Links the page asks to open in a new
+    window -- target="_blank", window.open(), a middle or Ctrl click -- go to onNewWindow, for the
+    app to open as it sees fit; with none, they're not opened.
 
     On the WebGPU renderer, with Mayfair's wgpu-native built from source (MAYFAIR_RUST_FROM_SOURCE=1)
     on a Vulkan driver that imports DMA-BUFs, the page is drawn straight from the GPU buffer WebKit
@@ -68,6 +74,57 @@ public:
     mixin(declareReadOnlyProperty!(bool, "canGoBack", "false"));
     /// Whether the history contains a forward page.
     mixin(declareReadOnlyProperty!(bool, "canGoForward", "false"));
+    /// How many matches find() found: -1 while it isn't looking, 0 if there are none.
+    mixin(declareReadOnlyProperty!(int, "findMatches", "-1"));
+    /// The page's zoom, text and pictures alike: 1 is 100%.
+    mixin(declareProperty!(double, "zoom", "1", q{ if (_browser) mw_zoom(_browser, _zoom); }));
+
+    /*
+        Where views created from now on keep cookies, logins, caches and what else sites store,
+        shared by all of them: dataDir and cacheDir, made if need be. Null, as it starts, gives each
+        view a session of its own, in memory, gone with the view. A view with setEphemeral(true)
+        has its own whatever this says, as a private window's should.
+    */
+    static void storage(string dataDir, string cacheDir = null)
+    {
+        mw_set_storage(dataDir.length ? toStringz(dataDir) : null, cacheDir.length ? toStringz(cacheDir) : null);
+    }
+
+    /// Whether this view has a session of its own, in memory, rather than the one in storage().
+    /// Only before it starts: it can't change sessions after.
+    final void setEphemeral(bool on)
+    {
+        if (_browser)
+            throw new Exception("A WebView's session is set once it's started");
+        _ephemeral = on;
+    }
+    final bool ephemeral() const nothrow @nogc { return _ephemeral; }
+
+    /*
+        Called with a link the page asked to open in a new window -- target="_blank", window.open()
+        -- or that was clicked with the middle button or Ctrl, which asks for it behind
+        (`background`). The app opens it as it sees fit: in a new tab, say. Without a handler, it
+        isn't opened.
+    */
+    final This onNewWindow(this This)(void delegate(string url, bool background) handler)
+    {
+        _onNewWindow = handler;
+        return cast(This) this;
+    }
+
+    /*
+        Finds `text` on the page, ignoring case and wrapping round, and highlights the matches: the
+        same text again goes on to the next, or the one before if `backwards`. Null or empty stops
+        looking. findMatches counts them.
+    */
+    final void find(string text, bool backwards = false)
+    {
+        _findText = text;
+        if (_browser)
+            mw_find(_browser, text.length ? toStringz(text) : null, backwards);
+        else if (!text.length)
+            _setFindMatches(-1);
+    }
 
     /// Opens an absolute URL, such as "https://example.org/".
     final void load(string url)
@@ -175,12 +232,14 @@ protected:
                 _setLoadError("Could not initialize WPE WebKit's platform");
                 return;
             }
-            _browser = mw_create();
+            _browser = mw_create(_ephemeral);
             if (!_browser)
             {
                 _setLoadError("Could not create a WPE WebKit view");
                 return;
             }
+            if (_zoom != 1)
+                mw_zoom(_browser, _zoom);
         }
         if (!_browser)
             return;
@@ -329,7 +388,9 @@ private:
     enum Navigation { none, url, html }
     Navigation _pending;
     string _content, _baseUrl;
-    bool _closed, _active, _overPage, _watching, _touchpadScrolling;
+    bool _closed, _active, _overPage, _watching, _touchpadScrolling, _ephemeral;
+    void delegate(string url, bool background) _onNewWindow;
+    string _findText;
     float _lastScrollX = 0, _lastScrollY = 0;
     MWView* _browser;
     Tvg_Paint _holder, _picture;
@@ -728,8 +789,19 @@ private:
             || _location != fromStringz(state.uri) || _title != fromStringz(state.title)
             || _loadError != fromStringz(state.error) || _loading != state.loading
             || _progress != state.progress || _canGoBack != state.can_go_back
-            || _canGoForward != state.can_go_forward || _cursorName != fromStringz(state.cursor))
+            || _canGoForward != state.can_go_forward || _cursorName != fromStringz(state.cursor)
+            || _findMatches != state.find_matches)
             requestUpdate();
+        // The links the page asked to open in a new window: the app's, after this pump
+        bool background;
+        while (auto uri = mw_take_new_window(_browser, &background))
+        {
+            const url = fromStringz(uri).idup;
+            const behind = background;
+            mw_free(uri);
+            if (auto handler = _onNewWindow)
+                Platform.runLater({ if (!_closed) handler(url, behind); });
+        }
     }
 
     void refreshState()
@@ -756,6 +828,7 @@ private:
         if (!_closed) _setCanGoBack(state.can_go_back);
         if (!_closed) _setCanGoForward(state.can_go_forward);
         if (!_closed) _setLoading(state.loading);
+        if (!_closed) _setFindMatches(_findText.length ? state.find_matches : -1);
     }
 }
 
@@ -894,6 +967,7 @@ private final class WebLoop : Animation
     void pump()
     {
         mw_pump();
+        WebDownloads.check();
         // By index: an update a check asks for can't run now, but a listener can close a view
         for (size_t i = 0; i < mountedViews.length; i++)
             mountedViews[i].checkForChanges();
@@ -931,5 +1005,96 @@ private final class WebLoop : Animation
         }
         if (!holding)
             stop();
+    }
+}
+
+/// Where a download's got to.
+enum DownloadStatus
+{
+    running,
+    finished,
+    failed,
+    cancelled
+}
+
+/// A download, as WebDownloads.list has it.
+struct WebDownload
+{
+    ulong id;
+    string url;
+    string path;     /// where it's saved, null until WebKit's asked where to put it
+    string error;    /// why it failed
+    double progress; /// estimated, between 0 and 1
+    ulong received;  /// bytes so far
+    DownloadStatus status;
+}
+
+/*
+    Every view's downloads, in the folder() they're saved in: none until it's set, as downloads are
+    turned down until then. Anything WebKit can't show at the top of a page is downloaded, as is
+    what a site says is an attachment. Call on the UI thread.
+
+        WebDownloads.folder(downloadsFolder);
+        WebDownloads.onChanged({ showDownloads(WebDownloads.list); });
+*/
+final abstract class WebDownloads
+{
+static:
+    /// The folder downloads are saved in, made if need be; null turns them down.
+    void folder(string path)
+    {
+        mw_set_download_folder(path.length ? toStringz(path) : null);
+    }
+
+    /// Every download, oldest first: those running and those ended, until they're forgotten.
+    WebDownload[] list()
+    {
+        WebDownload[] all;
+        const n = mw_download_count();
+        foreach (i; 0 .. n)
+        {
+            const d = mw_download(i);
+            all ~= WebDownload(d.id, fromStringz(d.uri).idup, fromStringz(d.path).idup, fromStringz(d.error).idup,
+                               d.progress, d.received, cast(DownloadStatus) d.status);
+        }
+        return all;
+    }
+
+    /// Whether any download is still running.
+    bool running()
+    {
+        foreach (i; 0 .. mw_download_count())
+            if (mw_download(i).status == MW_DOWNLOAD_RUNNING)
+                return true;
+        return false;
+    }
+
+    void cancel(ulong id) { mw_download_cancel(id); }
+
+    /// Takes an ended download off the list; its file stays.
+    void forget(ulong id)
+    {
+        mw_download_forget(id);
+        check();
+    }
+
+    /// Called whenever a download starts, moves on or ends, at most once a pump of the web loop.
+    void onChanged(void delegate() handler)
+    {
+        handlers ~= handler;
+    }
+
+private:
+    void delegate()[] handlers;
+    ulong seen;
+
+    void check()
+    {
+        const now = mw_downloads_changed();
+        if (now == seen)
+            return;
+        seen = now;
+        foreach (h; handlers)
+            h();
     }
 }
