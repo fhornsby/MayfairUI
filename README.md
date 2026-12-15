@@ -158,7 +158,8 @@ and adds the toolkit around them.
   traffic lights, and frosted-glass sidebars that run up behind the app's own title bar, which
   follows the sidebar as it's resized, hidden and shown (`TitleBar.sidebar`).
 - **Wayland first:** client-side decorations, fractional scaling, and frame pacing to the
-  compositor.
+  compositor; a touchpad's scrolls told from a wheel's, with a glide once the fingers lift, and its
+  pinches and swipes as `GestureEvent`s (`onGesture`).
 
 In packages of their own:
 

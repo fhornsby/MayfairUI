@@ -1,7 +1,7 @@
 module mayfair.windowing.wayland.toplevel;
 
 import core.stdc.string : strcmp;
-import mayfair.windowing.backend : ScrollSource;
+import mayfair.windowing.backend : ScrollSource, TouchpadGesture;
 
 /*
     A pointer of Mayfair's own on SDL's Wayland connection, on an event queue of its own, for what
@@ -20,6 +20,10 @@ import mayfair.windowing.backend : ScrollSource;
     amounts that have to be told apart by their sizes, and no lift at all -- so a scroll pane
     would have to guess when to start gliding. GTK and Qt go by these; so does Mayfair, where the
     compositor offers version 5 of the seat, as every current one does.
+
+    And a touchpad's pinches and swipes, over zwp_pointer_gestures_v1, which SDL doesn't bind:
+    queued for the window as they come, those over its own surface (see `surface`), for it to hand
+    on as GestureEvents. The protocol's interfaces are written out here, as blur.d's are.
 */
 struct WindowMover
 {
@@ -84,6 +88,16 @@ struct WindowMover
                 close();
                 return false;
             }
+            if (gestures && interfaces.surface)
+            {
+                enum getSwipe = 0, getPinch = 1;
+                swipe = fn.proxy_marshal_flags(gestures, getSwipe, &swipeInterface, 1, 0, null, pointer);
+                pinch = fn.proxy_marshal_flags(gestures, getPinch, &pinchInterface, 1, 0, null, pointer);
+                if (swipe)
+                    fn.proxy_add_listener(swipe, &swipeListener, &this);
+                if (pinch)
+                    fn.proxy_add_listener(pinch, &pinchListener, &this);
+            }
             return true;
         }
         else
@@ -95,6 +109,9 @@ struct WindowMover
         version (Posix)
         {
             import core.sys.posix.dlfcn : dlclose;
+            if (swipe) fn.proxy_destroy(swipe);
+            if (pinch) fn.proxy_destroy(pinch);
+            if (gestures) fn.proxy_destroy(gestures);
             if (pointer) fn.proxy_destroy(pointer);
             if (dataDeviceManager) fn.proxy_destroy(dataDeviceManager);
             if (compositor) fn.proxy_destroy(compositor);
@@ -121,6 +138,20 @@ struct WindowMover
         const was = lifted;
         lifted = false;
         return was;
+    }
+
+    /// The window's wl_surface: gestures over another of the app's windows aren't this one's.
+    void* surface;
+
+    /// The oldest gesture queued, taken off the queue. False if there's none.
+    bool takeGesture(out TouchpadGesture gesture) nothrow @nogc
+    {
+        if (gestureCount == 0)
+            return false;
+        gesture = queued[gestureStart];
+        gestureStart = (gestureStart + 1) % queued.length;
+        gestureCount--;
+        return true;
     }
 
     /// Hears what's arrived on our queue. Call once a turn of the loop, after SDL has read the
@@ -176,6 +207,10 @@ package(mayfair.windowing.wayland):
     }
     Interfaces interfaces;
     void* dataDeviceManager, compositor, shm;
+    void* gestures, swipe, pinch; // zwp_pointer_gestures_v1, and its swipe and pinch on the pointer
+    bool gesturing;                // over this window's surface, since the gesture began
+    TouchpadGesture[64] queued;    // a ring, oldest at gestureStart
+    size_t gestureStart, gestureCount;
     uint pressSerial; // the last press's
     bool held;        // and whether it's still down
     ScrollSource source; // what the last scroll was from
@@ -231,6 +266,11 @@ package(mayfair.windowing.wayland):
             self.compositor = bindIt(self.interfaces.compositor, iface, 4);
         else if (!self.shm && strcmp(iface, "wl_shm") == 0)
             self.shm = bindIt(self.interfaces.shm, iface, 1);
+        else if (!self.gestures && self.interfaces.surface && strcmp(iface, "zwp_pointer_gestures_v1") == 0)
+        {
+            fillGestureInterfaces(self.pointerInterface, self.interfaces.surface);
+            self.gestures = bindIt(&gesturesInterface, iface, 1);
+        }
         if (self.seat || strcmp(iface, "wl_seat") != 0)
             return; // the first seat: a desktop has one
         const v = version_ < maxVersion ? version_ : maxVersion;
@@ -284,6 +324,110 @@ package(mayfair.windowing.wayland):
         auto self = cast(WindowMover*) data;
         if (self.source == ScrollSource.finger)
             self.lifted = true;
+    }
+
+    // A gesture, queued if it's over the window: the oldest's dropped if the window's not been taking them
+    void queueGesture(bool isSwipe, ubyte phase, uint time, uint fingers, float scale, int dx, int dy, bool cancelled) nothrow @nogc
+    {
+        if (!gesturing)
+            return;
+        if (phase == 2)
+            gesturing = false;
+        if (gestureCount == queued.length)
+        {
+            gestureStart = (gestureStart + 1) % queued.length;
+            gestureCount--;
+        }
+        auto g = &queued[(gestureStart + gestureCount) % queued.length];
+        *g = TouchpadGesture(isSwipe, phase, cancelled, fingers, scale, dx / 256.0f, dy / 256.0f, time / 1000.0);
+        gestureCount++;
+    }
+
+    static extern (C) void swipeBegin(void* data, void*, uint, uint time, void* surface, uint fingers) nothrow @nogc
+    {
+        auto self = cast(WindowMover*) data;
+        self.gesturing = surface !is null && surface is self.surface;
+        self.gestureFingers = fingers;
+        self.queueGesture(true, 0, time, fingers, 1, 0, 0, false);
+    }
+    static extern (C) void swipeUpdate(void* data, void*, uint time, int dx, int dy) nothrow @nogc
+    {
+        auto self = cast(WindowMover*) data;
+        self.queueGesture(true, 1, time, self.gestureFingers, 1, dx, dy, false);
+    }
+    static extern (C) void swipeEnd(void* data, void*, uint, uint time, int cancelled) nothrow @nogc
+    {
+        auto self = cast(WindowMover*) data;
+        self.queueGesture(true, 2, time, self.gestureFingers, 1, 0, 0, cancelled != 0);
+    }
+    static extern (C) void pinchBegin(void* data, void*, uint, uint time, void* surface, uint fingers) nothrow @nogc
+    {
+        auto self = cast(WindowMover*) data;
+        self.gesturing = surface !is null && surface is self.surface;
+        self.gestureFingers = fingers;
+        self.pinchScale = 1;
+        self.queueGesture(false, 0, time, fingers, 1, 0, 0, false);
+    }
+    static extern (C) void pinchUpdate(void* data, void*, uint time, int dx, int dy, int scale, int) nothrow @nogc
+    {
+        auto self = cast(WindowMover*) data;
+        self.pinchScale = scale / 256.0f;
+        self.queueGesture(false, 1, time, self.gestureFingers, self.pinchScale, dx, dy, false);
+    }
+    static extern (C) void pinchEnd(void* data, void*, uint, uint time, int cancelled) nothrow @nogc
+    {
+        auto self = cast(WindowMover*) data;
+        self.queueGesture(false, 2, time, self.gestureFingers, cancelled ? 1 : self.pinchScale, 0, 0, cancelled != 0);
+    }
+    uint gestureFingers;
+    float pinchScale = 1;
+
+    struct SwipeListener
+    {
+        extern (C) nothrow @nogc:
+        void function(void*, void*, uint, uint, void*, uint) begin;
+        void function(void*, void*, uint, int, int) update;
+        void function(void*, void*, uint, uint, int) end;
+    }
+    struct PinchListener
+    {
+        extern (C) nothrow @nogc:
+        void function(void*, void*, uint, uint, void*, uint) begin;
+        void function(void*, void*, uint, int, int, int, int) update;
+        void function(void*, void*, uint, uint, int) end;
+    }
+    static immutable swipeListener = SwipeListener(&swipeBegin, &swipeUpdate, &swipeEnd);
+    static immutable pinchListener = PinchListener(&pinchBegin, &pinchUpdate, &pinchEnd);
+
+    /*
+        zwp_pointer_gestures_v1 and its swipe and pinch, at version 1, as wayland-scanner would
+        write them from pointer-gestures-unstable-v1.xml (see blur.d for what the fields are).
+    */
+    struct Message { const(char)* name, signature; const(void)** types; }
+    struct Interface { const(char)* name; int version_; int methodCount; const(Message)* methods; int eventCount; const(Message)* events; }
+    __gshared const(void)*[6] noTypes;
+    __gshared const(void)*[2] getSwipeTypes, getPinchTypes;
+    __gshared const(void)*[4] beginTypes;
+    __gshared Message[2] gesturesRequests;
+    __gshared Message[1] destroyRequest;
+    __gshared Message[3] swipeEvents, pinchEvents;
+    __gshared Interface gesturesInterface, swipeInterface, pinchInterface;
+
+    static void fillGestureInterfaces(const(void)* pointerInterface, const(void)* surfaceInterface) nothrow @nogc
+    {
+        getSwipeTypes = [&swipeInterface, pointerInterface];
+        getPinchTypes = [&pinchInterface, pointerInterface];
+        beginTypes = [null, null, surfaceInterface, null];
+        gesturesRequests = [Message("get_swipe_gesture", "no", getSwipeTypes.ptr),
+                            Message("get_pinch_gesture", "no", getPinchTypes.ptr)];
+        destroyRequest = [Message("destroy", "", noTypes.ptr)];
+        swipeEvents = [Message("begin", "uuou", beginTypes.ptr), Message("update", "uff", noTypes.ptr),
+                       Message("end", "uui", noTypes.ptr)];
+        pinchEvents = [Message("begin", "uuou", beginTypes.ptr), Message("update", "uffff", noTypes.ptr),
+                       Message("end", "uui", noTypes.ptr)];
+        gesturesInterface = Interface("zwp_pointer_gestures_v1", 1, 2, gesturesRequests.ptr, 0, null);
+        swipeInterface = Interface("zwp_pointer_gesture_swipe_v1", 1, 1, destroyRequest.ptr, 3, swipeEvents.ptr);
+        pinchInterface = Interface("zwp_pointer_gesture_pinch_v1", 1, 1, destroyRequest.ptr, 3, pinchEvents.ptr);
     }
 }
 
@@ -541,6 +685,29 @@ unittest {
         assert(heard == [1920, 1080]);
     }
     assert(w.configures == 6);
+}
+
+unittest {
+    // Gestures over the window's surface are queued for it, those over another of the app's aren't
+    WindowMover m;
+    int mine, other;
+    m.surface = &mine;
+    WindowMover.pinchBegin(&m, null, 1, 1000, &other, 2);
+    WindowMover.pinchUpdate(&m, null, 1010, 0, 0, 512, 0);
+    WindowMover.pinchEnd(&m, null, 2, 1020, 0);
+    TouchpadGesture g;
+    assert(!m.takeGesture(g));
+    WindowMover.pinchBegin(&m, null, 3, 2000, &mine, 2);
+    WindowMover.pinchUpdate(&m, null, 2010, 256, -512, 384, 0); // 1.5 times as far apart
+    WindowMover.pinchEnd(&m, null, 4, 2020, 0);
+    WindowMover.swipeBegin(&m, null, 5, 3000, &mine, 3);
+    WindowMover.swipeEnd(&m, null, 6, 3010, 1);
+    assert(m.takeGesture(g) && !g.swipe && g.phase == 0 && g.fingers == 2);
+    assert(m.takeGesture(g) && g.phase == 1 && g.scale == 1.5f && g.dx == 1 && g.dy == -2 && g.time == 2.01);
+    assert(m.takeGesture(g) && g.phase == 2 && g.scale == 1.5f && !g.cancelled);
+    assert(m.takeGesture(g) && g.swipe && g.phase == 0 && g.fingers == 3);
+    assert(m.takeGesture(g) && g.swipe && g.phase == 2 && g.cancelled);
+    assert(!m.takeGesture(g));
 }
 
 unittest {

@@ -96,6 +96,13 @@ script, and still as a keydown. Text typed without a key, such as an input metho
 emoji, is inserted as an input method's, and what an input method is composing is shown in the page,
 underlined, until it's committed. The candidate window goes by the caret.
 
+### Gestures
+
+A touchpad pinch reaches the view's `onGesture` handler for the app to zoom by, as Candle Browser
+does. `atLeftEdge` and `atRightEdge` say whether the page is scrolled as far as it goes either way,
+as the page last reported, so a two-finger swipe across can go back or forward from the page's
+edge: WPE WebKit doesn't say when a scroll didn't move the page.
+
 ### The clipboard
 
 What a page copies goes on the desktop's clipboard, in every format it's in. What another app

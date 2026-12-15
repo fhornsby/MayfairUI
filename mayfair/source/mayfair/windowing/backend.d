@@ -136,6 +136,22 @@ nothrow @nogc:
     /// Whether the fingers scrolling on a touchpad have lifted since it was last asked, as the
     /// window system says: the moment a glide starts. Only where scrollSource() can say `finger`.
     bool takeFingersLifted();
+
+    /// The oldest touchpad gesture over the window not yet taken, as the window system said: false
+    /// if there's none, or the window system doesn't say. See TouchpadGesture.
+    bool takeGesture(out TouchpadGesture gesture);
+}
+
+/// A touchpad's pinch or swipe, as the window system says it: see mayfair.widgets.input.GestureEvent.
+struct TouchpadGesture
+{
+    bool swipe;          /// or a pinch
+    ubyte phase;         /// 0 began, 1 changed, 2 ended (GesturePhase's)
+    bool cancelled;      /// an ended one's
+    uint fingers;
+    float scale = 1;     /// a pinch's, against where it began
+    float dx = 0, dy = 0; /// the fingers' middle's movement, in the window's coordinates
+    double time = 0;     /// in seconds
 }
 
 /// What a scroll came from, as the window system says. Wayland's wl_pointer axis_source.
@@ -221,4 +237,5 @@ nothrow @nogc:
     void blurBehind(Scene) {}
     ScrollSource scrollSource() { return ScrollSource.unknown; }
     bool takeFingersLifted() { return false; }
+    bool takeGesture(out TouchpadGesture) { return false; }
 }

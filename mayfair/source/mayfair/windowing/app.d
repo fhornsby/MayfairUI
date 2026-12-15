@@ -928,6 +928,9 @@ public:
                 w.backend.dispatch();
                 w.applyTranslucency(); // the compositor can stop blurring, or start
                 // Fingers lifted from scrolling: after the movements SDL gave with them, queued above
+                TouchpadGesture gesture;
+                while (w.backend.takeGesture(gesture))
+                    w.dispatchGesture(gesture);
                 if (w.backend.takeFingersLifted()) {
                     SDL_Event lift;
                     lift.type = SDL_EventType.SDL_EVENT_MOUSE_WHEEL;

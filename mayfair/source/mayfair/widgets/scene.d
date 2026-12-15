@@ -895,6 +895,40 @@ package(mayfair):
         }
     }
 
+    /*
+        Fingers pinching or swiping on a touchpad, as the window system said: to what was under
+        the pointer as the gesture began, bubbling up. See GestureEvent. `dx` and `dy` are in
+        points. Public, as scrolled() is.
+    */
+    public void gestured(GestureType type, GesturePhase phase, uint fingers, float scale, float dx, float dy,
+                         bool cancelled = false, double time = 0)
+    {
+        if (phase == GesturePhase.began)
+        {
+            hideTooltip();
+            gestureTarget = hovered;
+        }
+        auto target = gestureTarget;
+        if (phase == GesturePhase.ended)
+            gestureTarget = null;
+        if (!target || !isWithin(target, _root) && !(_titleBar && isWithin(target, _titleBar)))
+            return; // nothing was under it, or that's gone since
+        auto event = GestureEvent(type, phase, fingers, scale, dx, dy, pointerX, pointerY);
+        event.target = target;
+        event.cancelled = cancelled;
+        event.time = time;
+        event.shift = heldShift;
+        event.control = heldControl;
+        event.alt = heldAlt;
+        event.meta = heldMeta;
+        for (auto w = target; w && !event.consumed;)
+        {
+            auto next = w.parent;
+            w.deliver(event);
+            w = next;
+        }
+    }
+
     /// Fingers scrolling on a touchpad lifted, as the window system said: to what's under the
     /// pointer, which is what they were scrolling, bubbling up as a scroll does. See ScrollEvent.
     /// Public, as scrolled() is.
@@ -1670,6 +1704,7 @@ private:
     bool heldShift, heldControl, heldAlt, heldMeta;
     bool pointerInside;  // whether the pointer is in the window, as far as the last event said
     Widget hovered;      // the deepest widget under the pointer
+    Widget gestureTarget; // what was under the pointer as a touchpad gesture began, while it lasts
     Widget dragHovered;  // the deepest widget a drag is over
     Dragboard dropping;  // what's dragged, while a drag is over the window: from the app or another
     Widget grabbed;      // the widget a button went down on, while any button is down

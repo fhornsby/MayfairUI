@@ -83,6 +83,50 @@ struct ScrollEvent
     void consume() nothrow @nogc { consumed = true; }
 }
 
+/*
+    Fingers on a touchpad pinching or swiping, as the window system says: on Wayland, where the
+    compositor has pointer gestures, which every current one does. A pinch is two fingers or more
+    moving apart or together, to zoom; a swipe, three or more moving together (two fingers moving
+    together are a scroll). Each goes began, then changed as they move, then ended -- or cancelled,
+    if the compositor took the gesture for itself. They go to the widget under the pointer as it
+    began, and bubble up from it, as long as the gesture lasts.
+*/
+struct GestureEvent
+{
+    GestureType type;
+    GesturePhase phase;
+    uint fingers;
+    float scale = 1;              /// A pinch's: how far apart the fingers are, against how far they began
+    float deltaX = 0, deltaY = 0; /// How far the fingers' middle moved since the last event, in points
+    float sceneX = 0, sceneY = 0; /// Where the pointer is, in points from the window's top left
+    float x = 0, y = 0;           /// The same, from the top left of the widget hearing the event
+    Widget target;                /// The widget under the pointer as it began, which it bubbles up from
+    bool cancelled;               /// An ended one's: the compositor took it, so it's undone, not done
+    double time = 0;              /// When, in seconds: only the differences between events mean anything
+    bool shift, control, alt, meta;
+    bool consumed;
+
+    void consume() nothrow @nogc { consumed = true; }
+}
+
+/// What a gesture is. See GestureEvent.
+enum GestureType
+{
+    pinch,
+    swipe,
+}
+
+/// How far into a gesture an event is.
+enum GesturePhase
+{
+    began,
+    changed,
+    ended,
+}
+
+/// What a widget calls when it hears about a gesture.
+alias GestureHandler = void delegate(ref GestureEvent event);
+
 /// What a scroll came from.
 enum ScrollDevice
 {

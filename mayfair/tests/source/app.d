@@ -46,6 +46,7 @@ void main(string[] args)
     tests.scrolling.keyboard();
     tests.scrolling.bars();
     tests.scrolling.momentum();
+    tests.scrolling.gestures();
     tests.scrolling.hiddenAndStill();
     tests.scrolling.hiddenNotDrawnAgain();
     tests.splitpane.splitPane();

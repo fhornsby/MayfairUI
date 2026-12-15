@@ -721,6 +721,17 @@ package(mayfair):
         }
     }
 
+    /// 2. Update: a touchpad gesture the window system said was over the window, handed to its widgets.
+    void dispatchGesture(ref const TouchpadGesture g) {
+        if (modalChild())
+            return; // the window's waiting on another
+        const mods = SDL_GetModState();
+        _scene.modifiers((mods & SDL_Keymod.KMOD_SHIFT) != 0, (mods & SDL_Keymod.KMOD_CTRL) != 0,
+                         (mods & SDL_Keymod.KMOD_ALT) != 0, (mods & SDL_Keymod.KMOD_GUI) != 0);
+        _scene.gestured(g.swipe ? GestureType.swipe : GestureType.pinch, cast(GesturePhase) g.phase, g.fingers,
+                        g.scale, toPoints(g.dx), toPoints(g.dy), g.cancelled, g.time);
+    }
+
     /// 2. Update: one of the events handleEvent() kept for the widgets, handed to them.
     void dispatchInputEvent(ref const SDL_Event event, const(char)[] text) {
         // While a modal window it owns is open, that's where its input goes: the pointer and the

@@ -436,6 +436,10 @@ typedef struct {
     int x, y, width, height; // the caret, in logical pixels from the page's top left; 0 by 0 if unknown
 } MWTextInput;
 MWTextInput mw_text_input(MWView *);
+
+/// Where the page's scrolled to across, as it last said: at its left edge, its right, or both if it's no wider.
+enum { MW_EDGE_LEFT = 1, MW_EDGE_RIGHT = 2 };
+unsigned mw_page_edges(MWView *);
 /// x and y are in logical pixels from the page's top left.
 void mw_mouse(MWView *, enum MWMouseEvent, enum MWButton, float x, float y, unsigned mods);
 void mw_scroll(MWView *, enum MWScroll, float x, float y, float dx, float dy, unsigned mods);

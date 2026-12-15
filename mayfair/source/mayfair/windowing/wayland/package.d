@@ -112,6 +112,8 @@ nothrow @nogc:
 
     void dispatch()
     {
+        // Gestures over this window's surface, of all the client's
+        mover.surface = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, null);
         mover.dispatch();
         blur.dispatch();
         watchTiling(); // still the window's xdg_toplevel?
@@ -157,6 +159,7 @@ nothrow @nogc:
 
     ScrollSource scrollSource() { return mover.scrollSource; }
     bool takeFingersLifted() { return mover.takeFingersLifted; }
+    bool takeGesture(out TouchpadGesture gesture) { return mover.takeGesture(gesture); }
 
     void blurBehind(Scene scene)
     {

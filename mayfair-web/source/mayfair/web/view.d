@@ -192,6 +192,14 @@ public:
             _setFullscreen(false);
     }
 
+    /*
+        Whether the page is scrolled as far left, or right, as it goes, as it last said: true for
+        both on a page no wider than the view. For a swipe across the touchpad, to go back or
+        forward only from the page's edge, as WebKit doesn't say whether a scroll moved the page.
+    */
+    final bool atLeftEdge() nothrow @nogc { return !_browser || (mw_page_edges(_browser) & MW_EDGE_LEFT) != 0; }
+    final bool atRightEdge() nothrow @nogc { return !_browser || (mw_page_edges(_browser) & MW_EDGE_RIGHT) != 0; } /// ditto
+
     /// Trusts the certificate the last page couldn't be loaded with (certificateErrors), for its
     /// site, for the session, and loads it again.
     final void allowCertificate()

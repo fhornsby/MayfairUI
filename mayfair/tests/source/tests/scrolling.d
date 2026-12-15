@@ -370,3 +370,69 @@ private final class PaintPasses : Widget
 protected:
     override void laidOut(float x, float y, float w, float h) nothrow @nogc { count++; }
 }
+
+/// A touchpad's pinch and swipe, as the window system says them: to what was under the pointer as
+/// each began, bubbling up from it, for as long as it lasts -- wherever the pointer goes meanwhile.
+void gestures()
+{
+    Label inner, other;
+    Column outer;
+    GestureEvent[] heard;
+    Widget[] targets;
+    bool innerConsumes;
+    run("gestures: pinch and swipe", {
+        auto root = new Column().padding(20).spacing(10);
+        outer = new Column().spacing(10);
+        inner = new Label("Pinch me").prefSize(200, 80);
+        other = new Label("Not me").prefSize(200, 80);
+        outer.add(inner).add(other);
+        outer.setOnGesture((ref GestureEvent e) { heard ~= e; targets ~= e.target; });
+        inner.setOnGesture((ref GestureEvent e) { if (innerConsumes) e.consume(); });
+        root.add(outer);
+        return cast(Widget) root;
+    }, (Driver d) {
+        Bounds a, b;
+        d.ui({ a = inner.boundsInScene; b = other.boundsInScene; });
+        d.move(a.centreX, a.centreY);
+        d.settle();
+        d.ui({
+            auto s = inner.scene;
+            s.gestured(GestureType.pinch, GesturePhase.began, 2, 1, 0, 0);
+            s.gestured(GestureType.pinch, GesturePhase.changed, 2, 1.5f, 3, -2);
+        });
+        d.move(b.centreX, b.centreY); // the pointer moves off it, mid-pinch
+        d.settle();
+        d.ui({
+            inner.scene.gestured(GestureType.pinch, GesturePhase.ended, 2, 1.5f, 0, 0);
+            d.expect(heard.length, 3, "a pinch's three events bubble up to the column");
+            d.check(targets.length == 3 && targets[0] is inner && targets[2] is inner,
+                    "each for what was under the pointer as it began, though it's moved off since");
+            d.check(heard[1].scale == 1.5f && heard[1].deltaX == 3 && heard[1].deltaY == -2 && heard[1].fingers == 2,
+                    format!"with how far apart the fingers are, and how they moved: %s %s,%s"(heard[1].scale,
+                                                                                         heard[1].deltaX, heard[1].deltaY));
+            d.check(heard[2].phase == GesturePhase.ended && !heard[2].cancelled, "then it ends");
+            d.check(heard[1].x == heard[1].sceneX - outer.boundsInScene.minX, "x is from the hearer's left");
+
+            // A swipe over the other, which the compositor takes for itself
+            heard = null;
+            targets = null;
+            auto s = inner.scene;
+            s.gestured(GestureType.swipe, GesturePhase.began, 3, 1, 0, 0);
+            s.gestured(GestureType.swipe, GesturePhase.ended, 3, 1, 0, 0, true);
+            d.check(heard.length == 2 && targets[0] is other && heard[0].type == GestureType.swipe && heard[1].cancelled,
+                    "a swipe goes to what's under the pointer now, and can be cancelled");
+
+            // Consumed below, it goes no further
+            heard = null;
+            innerConsumes = true;
+        });
+        d.move(a.centreX, a.centreY);
+        d.settle();
+        d.ui({
+            auto s = inner.scene;
+            s.gestured(GestureType.pinch, GesturePhase.began, 2, 1, 0, 0);
+            s.gestured(GestureType.pinch, GesturePhase.ended, 2, 1, 0, 0);
+            d.expect(heard.length, 0, "consumed by what it's over, the column doesn't hear it");
+        });
+    });
+}

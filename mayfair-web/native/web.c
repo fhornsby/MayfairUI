@@ -92,6 +92,7 @@ struct MWView {
     // Typing (see MayfairInputMethodContext)
     const char *key_text;   // the text the key being sent typed, while mw_key_text() sends it
     bool text_input;        // focus is in something that takes text
+    unsigned edges;         // MW_EDGE_*: where the page's scrolled to, as its script last said
     char *preedit;          // what an input method's composing, NULL if nothing
     unsigned preedit_cursor;
     int caret_x, caret_y, caret_width, caret_height;
@@ -1216,11 +1217,67 @@ static void read_page_colour(MWView *view)
 
 static void filter_for(MWView *view, const char *uri);
 
+/*
+    Where the page is scrolled to across: whether it can go further left or right. In every
+    top-level page, in a world of its own; for a swipe across the touchpad, which goes back or
+    forward only from the page's edge -- WPE WebKit doesn't say when the page didn't scroll.
+*/
+static const char edges_script[] =
+    "(function () {\n"
+    "  const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mayfairEdges;\n"
+    "  if (window !== window.top || !handler || window.__mayfairEdges) return;\n"
+    "  window.__mayfairEdges = true;\n"
+    "  let sent = -1, waiting = false;\n"
+    "  function say() {\n"
+    "    waiting = false;\n"
+    "    const e = document.scrollingElement || document.documentElement;\n"
+    "    if (!e) return;\n"
+    "    const left = e.scrollLeft <= 0 ? 1 : 0;\n"
+    "    const right = e.scrollLeft + e.clientWidth >= e.scrollWidth - 1 ? 2 : 0;\n"
+    "    if ((left | right) !== sent) handler.postMessage(sent = left | right);\n"
+    "  }\n"
+    "  function soon() { if (!waiting) { waiting = true; requestAnimationFrame(say); } }\n"
+    "  addEventListener('scroll', soon, { passive: true });\n"
+    "  addEventListener('resize', soon, { passive: true });\n"
+    "  addEventListener('load', soon);\n"
+    "  say();\n"
+    "})();\n";
+
+static WebKitUserScript *edges_user_script;
+
+static void edges_message(WebKitUserContentManager *content, JSCValue *message, MWView *view)
+{
+    (void) content;
+    if (!jsc_value_is_number(message))
+        return;
+    const unsigned edges = (unsigned) jsc_value_to_int32(message) & (MW_EDGE_LEFT | MW_EDGE_RIGHT);
+    if (edges != view->edges) {
+        view->edges = edges;
+        poke();
+    }
+}
+
+static void watch_edges(MWView *view)
+{
+    WebKitUserContentManager *content = webkit_web_view_get_user_content_manager(view->web);
+    if (!edges_user_script)
+        edges_user_script = webkit_user_script_new_for_world(edges_script, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                                             WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END,
+                                                             "mayfair", NULL, NULL);
+    view->edges = MW_EDGE_LEFT | MW_EDGE_RIGHT;
+    g_signal_connect(content, "script-message-received::mayfairEdges", G_CALLBACK(edges_message), view);
+    webkit_user_content_manager_register_script_message_handler(content, "mayfairEdges", "mayfair");
+    webkit_user_content_manager_add_script(content, edges_user_script);
+}
+
+unsigned mw_page_edges(MWView *view) { return view->edges; }
+
 static void started(WebKitWebView *web, WebKitLoadEvent event, MWView *view)
 {
     if (event == WEBKIT_LOAD_STARTED || event == WEBKIT_LOAD_REDIRECTED)
         filter_for(view, webkit_web_view_get_uri(web)); // before what's on the page is asked for
     if (event == WEBKIT_LOAD_STARTED) {
+        view->edges = MW_EDGE_LEFT | MW_EDGE_RIGHT; // until the new page says
         g_clear_pointer(&view->error, g_free);
         view->certificate_errors = 0;
     } else if (event == WEBKIT_LOAD_COMMITTED || event == WEBKIT_LOAD_FINISHED)
@@ -2502,6 +2559,7 @@ static bool adopt_web_view(MWView *view)
     connect_view(view);
     live_views = g_list_prepend(live_views, view);
     apply_filters(view);
+    watch_edges(view);
     view->keyring = g_cancellable_new();
     if (password_manager)
         watch_logins(view, true);
@@ -2694,6 +2752,8 @@ void mw_destroy(MWView *view)
     g_free(view->preedit);
     if (view->watching_logins)
         watch_logins(view, false);
+    g_signal_handlers_disconnect_by_func(webkit_web_view_get_user_content_manager(view->web),
+                                         G_CALLBACK(edges_message), view);
     live_views = g_list_remove(live_views, view);
     g_free(view);
     --views;

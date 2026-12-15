@@ -586,6 +586,15 @@ public:
 
     /// The wheel or a touchpad scrolled with the pointer over this widget, or over anything below
     /// it that didn't consume it. JavaFX's onScroll. See ScrollEvent.
+    /// Fingers on a touchpad pinching or swiping over this widget, or over anything below it that
+    /// didn't consume it. See GestureEvent.
+    final void setOnGesture(GestureHandler handler) nothrow @nogc { gestureHandler = handler; }
+    final This onGesture(this This)(GestureHandler handler)
+    {
+        gestureHandler = handler;
+        return cast(This) this;
+    }
+
     final void setOnScroll(ScrollHandler handler) nothrow @nogc { scrollHandler = handler; }
     final This onScroll(this This)(ScrollHandler handler)
     {
@@ -1157,6 +1166,9 @@ protected:
     /// The same for scrolling: see ScrollEvent.
     void handleScroll(ref ScrollEvent event) {}
 
+    /// The same for a touchpad gesture.
+    void handleGesture(ref GestureEvent event) {}
+
     /// Puts this widget in state `pc`, or takes it out, for selectors that ask about it: a
     /// checked box's `:selected`, say. JavaFX's pseudoClassStateChanged.
     final void pseudoClassStateChanged(PseudoClass pc, bool on) nothrow @nogc
@@ -1562,6 +1574,19 @@ package:
     }
 
     /// Lets this widget hear `event`, unless it's disabled: the app's handler first, then its own.
+    final void deliver(ref GestureEvent event)
+    {
+        if (disabled)
+            return;
+        event.x = event.sceneX - painted.x;
+        event.y = event.sceneY - painted.y;
+        if (gestureHandler)
+            gestureHandler(event);
+        if (!event.consumed)
+            handleGesture(event);
+    }
+
+    /// Lets this widget hear `event`, unless it's disabled: the app's handler first, then its own.
     final void deliver(ref DragEvent event)
     {
         if (disabled)
@@ -1813,6 +1838,7 @@ private:
     Action[] _actions;  // see addAction
     InputMethodHandler inputMethodHandler;
     ScrollHandler scrollHandler;
+    GestureHandler gestureHandler;
     Tvg_Paint[] extraPaints; // from addPaint(), drawn after `shape` and before the children
     Tvg_Paint mountBefore;   // while mounting, where the shapes go: see mount()
     float _acrossX = 0, _acrossY = 0; // see place()
