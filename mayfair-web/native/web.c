@@ -103,6 +103,8 @@ typedef struct {
 
 static unsigned views;
 static void poke(void);
+static void disarm(void);
+static void arm(void);
 
 /* A DMA-BUF imported as a WGPUTexture, kept on its WPEBuffer for as long as WebKit uses it */
 typedef struct {
@@ -210,6 +212,32 @@ void mw_frame_done(MWView *view, uint64_t ticket)
     }
     g_array_set_size(view->retired, kept);
     poke();
+}
+
+static gboolean waited_long_enough(gpointer data)
+{
+    *(bool *) data = true;
+    return G_SOURCE_REMOVE;
+}
+
+bool mw_wait_for_frame(MWView *view, unsigned timeout_us)
+{
+    const uint64_t serial = view->serial;
+    if (view->latest && !view->latest_shown)
+        mw_frame_shown(view);
+    // The UI thread's running WebKit's work itself meanwhile, so the watcher doesn't
+    disarm();
+    bool timed_out = false;
+    GSource *timer = g_timeout_source_new(MAX(1u, (timeout_us + 999) / 1000));
+    g_source_set_callback(timer, waited_long_enough, &timed_out, NULL);
+    g_source_attach(timer, NULL);
+    const gint64 deadline = g_get_monotonic_time() + timeout_us;
+    while (view->serial == serial && !timed_out && g_get_monotonic_time() < deadline)
+        g_main_context_iteration(NULL, TRUE);
+    g_source_destroy(timer);
+    g_source_unref(timer);
+    arm();
+    return view->serial != serial;
 }
 
 void mw_frame_copied(MWView *view)
@@ -342,6 +370,10 @@ struct _MayfairSyncObserver {
     pthread_t thread;
     atomic_bool running;
     bool started;
+    // A tick asked for now, by kick_sync(), and the ticks to go on from then
+    pthread_mutex_t lock;
+    pthread_cond_t kicked_cond;
+    bool kicked;
 };
 G_DEFINE_FINAL_TYPE(MayfairSyncObserver, mayfair_sync_observer, WPE_TYPE_SCREEN_SYNC_OBSERVER)
 
@@ -350,6 +382,7 @@ static void *ticks(void *data)
     MayfairSyncObserver *observer = data;
     struct timespec next;
     clock_gettime(CLOCK_MONOTONIC, &next);
+    pthread_mutex_lock(&observer->lock);
     while (atomic_load(&observer->running)) {
         int rate = wpe_screen_get_refresh_rate(observer->screen); // millihertz
         long period = rate > 0 ? (long) (1000000000000LL / rate) : 16666667;
@@ -362,11 +395,38 @@ static void *ticks(void *data)
         clock_gettime(CLOCK_MONOTONIC, &now);
         if (now.tv_sec > next.tv_sec + 1)
             next = now; // fell far behind, after a suspend say: start again from now
-        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL) == EINTR) {}
-        if (atomic_load(&observer->running))
+        int waited = 0;
+        while (!observer->kicked && atomic_load(&observer->running) && waited != ETIMEDOUT)
+            waited = pthread_cond_timedwait(&observer->kicked_cond, &observer->lock, &next);
+        if (observer->kicked) {
+            // Now, and every period from now: in step with what kicked it
+            observer->kicked = false;
+            clock_gettime(CLOCK_MONOTONIC, &next);
+        }
+        if (atomic_load(&observer->running)) {
+            pthread_mutex_unlock(&observer->lock);
             WPE_SCREEN_SYNC_OBSERVER_GET_CLASS(observer)->sync(WPE_SCREEN_SYNC_OBSERVER(observer));
+            pthread_mutex_lock(&observer->lock);
+        }
     }
+    pthread_mutex_unlock(&observer->lock);
     return NULL;
+}
+
+/*
+    A tick now, rather than at the next period: after a view's resized, so WebKit starts on a frame
+    of its new size straight away instead of up to a period later, and that frame's there for
+    mw_wait_for_frame() as soon as it can be. The ticks go on a period apart from this one.
+*/
+static void kick_sync(WPEScreenSyncObserver *base)
+{
+    MayfairSyncObserver *observer = MAYFAIR_SYNC_OBSERVER(base);
+    if (!observer->started)
+        return;
+    pthread_mutex_lock(&observer->lock);
+    observer->kicked = true;
+    pthread_cond_signal(&observer->kicked_cond);
+    pthread_mutex_unlock(&observer->lock);
 }
 
 static void observer_start(WPEScreenSyncObserver *base)
@@ -383,7 +443,10 @@ static void observer_stop(WPEScreenSyncObserver *base)
     MayfairSyncObserver *observer = MAYFAIR_SYNC_OBSERVER(base);
     if (!observer->started)
         return;
+    pthread_mutex_lock(&observer->lock);
     atomic_store(&observer->running, false);
+    pthread_cond_signal(&observer->kicked_cond);
+    pthread_mutex_unlock(&observer->lock);
     pthread_join(observer->thread, NULL);
     observer->started = false;
 }
@@ -394,14 +457,31 @@ static void observer_dispose(GObject *object)
     G_OBJECT_CLASS(mayfair_sync_observer_parent_class)->dispose(object);
 }
 
+static void observer_finalize(GObject *object)
+{
+    MayfairSyncObserver *observer = MAYFAIR_SYNC_OBSERVER(object);
+    pthread_cond_destroy(&observer->kicked_cond);
+    pthread_mutex_destroy(&observer->lock);
+    G_OBJECT_CLASS(mayfair_sync_observer_parent_class)->finalize(object);
+}
+
 static void mayfair_sync_observer_class_init(MayfairSyncObserverClass *klass)
 {
     G_OBJECT_CLASS(klass)->dispose = observer_dispose;
+    G_OBJECT_CLASS(klass)->finalize = observer_finalize;
     WPE_SCREEN_SYNC_OBSERVER_CLASS(klass)->start = observer_start;
     WPE_SCREEN_SYNC_OBSERVER_CLASS(klass)->stop = observer_stop;
 }
 
-static void mayfair_sync_observer_init(MayfairSyncObserver *observer) { (void) observer; }
+static void mayfair_sync_observer_init(MayfairSyncObserver *observer)
+{
+    pthread_mutex_init(&observer->lock, NULL);
+    pthread_condattr_t attributes;
+    pthread_condattr_init(&attributes);
+    pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC); // as the ticks are timed
+    pthread_cond_init(&observer->kicked_cond, &attributes);
+    pthread_condattr_destroy(&attributes);
+}
 
 #define MAYFAIR_TYPE_SCREEN (mayfair_screen_get_type())
 G_DECLARE_FINAL_TYPE(MayfairScreen, mayfair_screen, MAYFAIR, SCREEN, WPEScreen)
@@ -2158,6 +2238,9 @@ void mw_viewport(MWView *view, unsigned width, unsigned height, float scale)
     if (toplevel)
         wpe_toplevel_resized(toplevel, (int) width, (int) height);
     wpe_view_resized(view->wpe, (int) width, (int) height);
+    MayfairScreen *screen = display ? MAYFAIR_SCREEN(display->screen) : NULL;
+    if (screen && screen->observer)
+        kick_sync(screen->observer);
     poke();
 }
 

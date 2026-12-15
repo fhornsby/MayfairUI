@@ -2,7 +2,7 @@ module mayfair.web.view;
 
 import core.atomic : atomicLoad, atomicStore;
 import core.memory : GC;
-import core.time : Duration, MonoTime, msecs;
+import core.time : Duration, MonoTime, msecs, usecs;
 import std.algorithm.comparison : min, max;
 import std.math : ceil, fabs, lround;
 import std.string : fromStringz, toStringz;
@@ -64,6 +64,8 @@ public:
         // Finalizers can run away from the UI thread. GLib queues the release for the web loop.
         if (_browser)
             mw_destroy_later(_browser);
+        import core.stdc.stdlib : free;
+        free(_repacked); // malloc's, so any thread can
     }
 
     /// The page's current URL, including navigation initiated by the page.
@@ -315,6 +317,10 @@ protected:
         _holder = _picture = _clip = _backdrop = null;
         forgetPictures();
         releaseTexture();
+        import core.stdc.stdlib : free;
+        free(_repacked);
+        _repacked = null;
+        _repackedSize = 0;
     }
 
     override void laidOut(float x, float y, float w, float h) nothrow @nogc
@@ -378,13 +384,14 @@ protected:
         navigate();
         if (_active)
             showFrame(mw_frame(_browser));
-        else if (_awaiting)
-            webLoop.play(); // nothing will paint it: the loop says it's shown, so WebKit isn't left waiting
+        if (_awaiting)
+            webLoop.play(); // to say it's shown -- or, not active, that nothing will paint it, so WebKit isn't left waiting
         refreshState();
     }
 
     override void paint(float x, float y, float w, float h) nothrow @nogc
     {
+        catchUp();
         if (_picture)
         {
             /*
@@ -557,6 +564,8 @@ private:
     ulong _serial;
     float _left = 0, _top = 0, _innerWidth = 0, _innerHeight = 0;
     Tvg_Paint _backdrop;  // in the holder, under the picture: the page's colour beside a frame too small
+    uint _missed;         // resized frames WebKit didn't have ready in time, in a row: see catchUp()
+    bool _cannotCatchUp;  // frames can't be shown from paint(): see presentNow()
     uint _pageColour;     // the page's background, 0xAARRGGBB; 0 until it's known
     float _scale = 1, _sentScale = 1, _shownScale = 1;
     uint _iconSerial, _snapshotSerial, _snapshotWidth = 480;
@@ -580,7 +589,10 @@ private:
     WGPUTexture _texture;
     WGPUDevice _textureDevice;
     Tvg_Paint _texturePicture;
-    ubyte[] _repacked; // a frame's rows, without the padding ThorVG's raw pictures can't skip
+    // A frame's rows, without the padding ThorVG's raw pictures can't skip: malloc's, so a frame
+    // can be copied while painting (see presentNow()), and freed once it's out of the window
+    ubyte* _repacked;
+    size_t _repackedSize;
 
     void queue(Navigation kind, string content, string baseUrl = null)
     {
@@ -600,6 +612,97 @@ private:
         if (_browser)
             navigate();
         requestUpdate();
+    }
+
+    /*
+        Resized, the view waits for WebKit's frame of its new size, and draws that, rather than the
+        last one at its old size: so the page keeps up with the window as it's dragged bigger or
+        smaller, or a sidebar sliding beside it, every frame, as it does in a browser drawing its
+        pages itself. WebKit's ticked to start on it as soon as it's told the size (see
+        mw_viewport()), so for most pages the wait is a few milliseconds.
+
+        A page that takes longer than catchUpLimit isn't waited for past it: the frame it has is
+        shown as it is, and after missing it a few times running, while it's being resized, isn't
+        waited for at all until it catches up. Then the page lags behind the resize, as it would
+        without waiting, but nothing else in the window does.
+    */
+    enum catchUpLimit = 34.msecs;  // two frames at 60 Hz
+    enum catchUpMisses = 3;        // missed in a row before it's not waited for
+
+    void catchUp() nothrow @nogc
+    {
+        if (!_browser || !_active || _closed || !_holder || !_width || !_height || _cannotCatchUp
+            || _width != _sentWidth || _height != _sentHeight || _scale != _sentScale)
+            return;
+        if (frameFits(mw_frame(_browser)))
+        {
+            _missed = 0;
+            if (mw_frame(_browser).serial != _serial)
+                presentNow(mw_frame(_browser));
+            return;
+        }
+        if (_missed >= catchUpMisses)
+            return; // not waited for until it's caught up by itself
+        const deadline = MonoTime.currTime + catchUpLimit;
+        for (;;)
+        {
+            const left = deadline - MonoTime.currTime;
+            if (left <= Duration.zero)
+                break;
+            // A few milliseconds at a time, handing back the buffers the GPU's done with between,
+            // so WebKit has one to draw into
+            const slice = left < 4.msecs ? left : 4.msecs;
+            mw_wait_for_frame(_browser, cast(uint) slice.total!"usecs");
+            if (webLoop.device)
+                wgpuDevicePoll(webLoop.device, false, null);
+            handBack(atomicLoad(finishedGeneration));
+            if (frameFits(mw_frame(_browser)))
+                break;
+        }
+        auto frame = mw_frame(_browser);
+        _missed = frameFits(frame) ? 0 : _missed + 1;
+        if (frame.serial != _serial)
+            presentNow(frame); // the right size, or the nearest WebKit got to it
+    }
+
+    // Whether `frame` was drawn for the size the view is now
+    bool frameFits(in MWFrame frame) const nothrow @nogc
+    {
+        if (!frame.width || !frame.height)
+            return false;
+        const frameScale = _scale > 0 ? _scale : 1.0f;
+        return fabs(frame.width / frameScale - _innerWidth) < 1 && fabs(frame.height / frameScale - _innerHeight) < 1;
+    }
+
+    /*
+        showFrame() as paint() can do it. One that can't be shown -- a texture the renderer can't
+        take, say -- is left for update(), and this view isn't waited for again.
+    */
+    void presentNow(MWFrame frame) nothrow @nogc
+    {
+        if (!frame.texture && !frame.pixels)
+            return;
+        bool shown;
+        if (frame.texture)
+            shown = showTexture(cast(WGPUTexture) frame.texture, frame.width, frame.height);
+        else
+        {
+            version (LittleEndian)
+                shown = uploadFrame(frame, frame.serial == _serial + 1);
+            if (!shown)
+                shown = copyFrame(frame);
+            mw_frame_copied(_browser); // copied, so WebKit can draw into that memory again
+        }
+        if (!shown)
+        {
+            _cannotCatchUp = true;
+            return;
+        }
+        _serial = frame.serial;
+        _awaiting = true;
+        _painted = true; // it's being painted now
+        _handedOver = MonoTime.currTime;
+        requestUpdate(); // where the loop that says it's shown can be started
     }
 
     /// Tells WebKit the size the view is now.
@@ -936,17 +1039,26 @@ private:
     }
 
     /// Copies a shared memory frame into a picture of ThorVG's own, for the other renderers.
-    bool copyFrame(MWFrame frame)
+    bool copyFrame(MWFrame frame) nothrow @nogc
     {
+        import core.stdc.stdlib : realloc;
+        import core.stdc.string : memcpy;
         const(void)* pixels = frame.pixels;
         const row = cast(size_t) frame.width * 4;
         if (frame.stride != row)
         {
-            _repacked.length = row * frame.height;
+            const size = row * frame.height;
+            if (size > _repackedSize)
+            {
+                auto grown = cast(ubyte*) realloc(_repacked, size);
+                if (!grown)
+                    return false;
+                _repacked = grown;
+                _repackedSize = size;
+            }
             foreach (r; 0 .. frame.height)
-                _repacked[r * row .. (r + 1) * row] =
-                    (cast(const(ubyte)*) frame.pixels)[r * frame.stride .. r * frame.stride + row];
-            pixels = _repacked.ptr;
+                memcpy(_repacked + r * row, cast(const(ubyte)*) frame.pixels + r * frame.stride, row);
+            pixels = _repacked;
         }
         auto picture = tvg_picture_new();
         if (tvg_picture_load_raw(picture, cast(uint*) pixels, frame.width, frame.height,

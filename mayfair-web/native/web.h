@@ -159,6 +159,13 @@ void mw_frame_copied(MWView *);
 */
 uint64_t mw_frame_shown(MWView *);
 void mw_frame_done(MWView *, uint64_t ticket);
+/*
+    Runs WebKit's work for up to `timeout_us` microseconds, until it hands over a new frame: true
+    if it did. The frame before, if it hasn't been shown, is said to be -- it's being waited past
+    -- so WebKit can start on the next. For a widget that's just been resized, to draw WebKit's
+    frame of its new size in the same frame of its own, rather than one of the old size.
+*/
+bool mw_wait_for_frame(MWView *, unsigned timeout_us);
 
 MWState mw_state(MWView *);
 MWIcon mw_icon(MWView *);

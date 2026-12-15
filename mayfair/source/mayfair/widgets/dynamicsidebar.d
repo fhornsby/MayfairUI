@@ -99,8 +99,7 @@ public:
         Whether the sidebar slides over the page as it comes and goes beside it, rather than the
         page's edge sliding with it: the page takes its new width once, as the slide starts when it
         gets wider and as it ends when it gets narrower, under the sidebar either way. For a page
-        that's costly to lay out again, a web page say, which would otherwise be laid out every
-        frame of the slide and lag behind it.
+        that's too costly to lay out again on every frame of the slide.
     */
     mixin(declareProperty!(bool, "slidesOverContent", "false", q{ childLayoutChanged(); }));
 

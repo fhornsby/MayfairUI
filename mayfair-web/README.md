@@ -171,14 +171,14 @@ rate without getting ahead of it. Mayfair hands each buffer back once the GPU ha
 reading it. No timer polls: WebKit's work for the UI thread wakes Mayfair's loop. Open
 `webkit://gpu` in the widget to see what WebKit's GPU process is using.
 
-While the widget is resized, WebKit is told the new size as soon as layout knows it, but its
-frame for that size comes a few frames later. Until then the last frame is drawn at its own size
-from the top left, not stretched, and any space beside it is filled with the page's background
-colour, which the widget reads from the page's CSS after each load. The page then looks as if it
-reaches the edges straight away, and only its content catches up. A layout that animates the
-widget's size makes WebKit lay the page out again on every frame. `DynamicSidebar`'s
-`slidesOverContent` stops that for a sidebar beside a page: the sidebar slides over the page,
-which takes its new width once.
+While the widget is resized -- the window dragged bigger, a sidebar sliding beside it -- it keeps
+the page in step, frame by frame. WebKit is told the new size as soon as layout knows it, and its
+display tick is brought forward so it starts on a frame of that size straight away. The widget
+then waits for that frame while painting, running WebKit's work meanwhile, and draws it in the
+same frame as everything else, as a browser drawing its pages itself would. A page that takes
+longer than two frames at 60 Hz isn't waited for past that; one that keeps missing isn't waited
+for until it catches up, and until then its last frame is drawn at its own size, with the page's
+background colour (read from its CSS after each load) beside it rather than the window's.
 
 The widget runs in both Wayland and X11 windows. Use Ctrl+Tab or
 Ctrl+Shift+Tab to move focus out of the page. The widget
