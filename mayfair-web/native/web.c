@@ -18,6 +18,7 @@
 
 #include <SDL3/SDL_keyboard.h>
 #include <drm_fourcc.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -84,6 +85,9 @@ struct MWView {
     int press_x, press_y; // where the last button went down: where a context menu goes
     uint32_t page_colour;   // the page's background, 0xAARRGGBB, once it's known
     GCancellable *colouring; // while it's being read
+    bool unfiltered;        // its page is on a site content blocking makes an exception of
+    bool watching_logins;   // the password script's in its pages
+    GCancellable *keyring;  // what it's asked of the keyring: cancelled when it goes
 };
 
 typedef struct {
@@ -102,6 +106,7 @@ typedef struct {
 } Retired;
 
 static unsigned views;
+static GList *live_views; // every view there is, for what's changed for all of them
 static void poke(void);
 static void disarm(void);
 static void arm(void);
@@ -1080,9 +1085,12 @@ static void read_page_colour(MWView *view)
                                         view->colouring, colour_read, view);
 }
 
+static void filter_for(MWView *view, const char *uri);
+
 static void started(WebKitWebView *web, WebKitLoadEvent event, MWView *view)
 {
-    (void) web;
+    if (event == WEBKIT_LOAD_STARTED || event == WEBKIT_LOAD_REDIRECTED)
+        filter_for(view, webkit_web_view_get_uri(web)); // before what's on the page is asked for
     if (event == WEBKIT_LOAD_STARTED) {
         g_clear_pointer(&view->error, g_free);
         view->certificate_errors = 0;
@@ -1115,6 +1123,7 @@ static void terminated(WebKitWebView *web, WebKitWebProcessTerminationReason rea
 
 static char *storage_data, *storage_cache, *download_folder;
 static WebKitNetworkSession *stored; // every view's that's kept in storage
+static bool tracking_prevention;     // WebKit's: see mw_set_tracking_prevention
 
 typedef struct {
     uint64_t id;
@@ -1318,6 +1327,7 @@ static WebKitNetworkSession *session_for(bool ephemeral)
         WebKitNetworkSession *session = webkit_network_session_new_ephemeral();
         g_signal_connect(session, "download-started", G_CALLBACK(download_started), NULL);
         keep_icons(session);
+        webkit_network_session_set_itp_enabled(session, tracking_prevention);
         return session;
     }
     if (!stored) {
@@ -1332,8 +1342,321 @@ static WebKitNetworkSession *session_for(bool ephemeral)
         g_free(cookies);
         g_signal_connect(stored, "download-started", G_CALLBACK(download_started), NULL);
         keep_icons(stored);
+        webkit_network_session_set_itp_enabled(stored, tracking_prevention);
     }
     return g_object_ref(stored);
+}
+
+void mw_set_tracking_prevention(bool on)
+{
+    tracking_prevention = on;
+    if (stored)
+        webkit_network_session_set_itp_enabled(stored, on);
+}
+
+/* ---- Content blocking ------------------------------------------------------------------------ */
+
+/*
+    Lists of rules for what pages may load, in WebKit's content blocker format, each fetched from a
+    URL and compiled into the filter store once, then loaded from there until it's older than the
+    age given, when it's fetched again -- and in the meantime, the one compiled before is used.
+*/
+typedef struct {
+    char *url, *id;                  // id: the URL's checksum, for the store
+    WebKitUserContentFilter *filter; // once it's loaded or fetched
+    GCancellable *cancel;            // everything it's doing: cancelled when it's dropped
+    bool busy;
+    char *error;                     // why the last fetch failed
+} FilterList;
+
+static WebKitUserContentFilterStore *filter_store;
+static char *filter_folder;
+static GPtrArray *filter_lists;       // FilterList
+static unsigned filter_max_age;       // seconds
+static GHashTable *filter_exceptions; // hosts whose pages aren't filtered, and their subdomains'
+static SoupSession *filter_session;
+static unsigned filters_serial;
+
+static void apply_filters(MWView *view)
+{
+    WebKitUserContentManager *content = webkit_web_view_get_user_content_manager(view->web);
+    webkit_user_content_manager_remove_all_filters(content);
+    if (view->unfiltered || !filter_lists)
+        return;
+    for (unsigned i = 0; i < filter_lists->len; ++i) {
+        FilterList *list = g_ptr_array_index(filter_lists, i);
+        if (list->filter)
+            webkit_user_content_manager_add_filter(content, list->filter);
+    }
+}
+
+static void filters_changed(void)
+{
+    for (GList *l = live_views; l; l = l->next)
+        apply_filters(l->data);
+    ++filters_serial;
+    poke();
+}
+
+// Whether `uri`'s host, or a domain it's in, is one content blocking leaves alone
+static bool excepted(const char *uri)
+{
+    if (!filter_exceptions || !uri)
+        return false;
+    GUri *parsed = g_uri_parse(uri, G_URI_FLAGS_NONE, NULL);
+    const char *host = parsed ? g_uri_get_host(parsed) : NULL;
+    bool found = false;
+    for (const char *h = host; h && *h && !found; h = strchr(h, '.') ? strchr(h, '.') + 1 : NULL)
+        found = g_hash_table_contains(filter_exceptions, h);
+    if (parsed)
+        g_uri_unref(parsed);
+    return found;
+}
+
+// A page's starting: filtered, or not if its site's an exception
+static void filter_for(MWView *view, const char *uri)
+{
+    const bool unfiltered = excepted(uri);
+    if (unfiltered != view->unfiltered) {
+        view->unfiltered = unfiltered;
+        apply_filters(view);
+    }
+}
+
+static void free_filter_list(void *data)
+{
+    FilterList *list = data;
+    g_cancellable_cancel(list->cancel);
+    g_object_unref(list->cancel);
+    g_clear_object(&list->filter);
+    g_free(list->url);
+    g_free(list->id);
+    g_free(list->error);
+    g_free(list);
+}
+
+// When each list was last fetched, and from where, beside the compiled ones
+static char *fetched_path(void) { return g_build_filename(filter_folder, "fetched.ini", NULL); }
+
+static gint64 fetched_at(const char *id)
+{
+    GKeyFile *file = g_key_file_new();
+    char *path = fetched_path();
+    gint64 at = 0;
+    if (g_key_file_load_from_file(file, path, G_KEY_FILE_NONE, NULL))
+        at = g_key_file_get_int64(file, id, "fetched", NULL);
+    g_free(path);
+    g_key_file_free(file);
+    return at;
+}
+
+static void note_fetched(FilterList *list)
+{
+    GKeyFile *file = g_key_file_new();
+    char *path = fetched_path();
+    g_key_file_load_from_file(file, path, G_KEY_FILE_KEEP_COMMENTS, NULL);
+    g_key_file_set_string(file, list->id, "url", list->url);
+    g_key_file_set_int64(file, list->id, "fetched", g_get_real_time() / G_USEC_PER_SEC);
+    g_key_file_save_to_file(file, path, NULL);
+    g_free(path);
+    g_key_file_free(file);
+}
+
+static void list_failed(FilterList *list, const char *why)
+{
+    g_free(list->error);
+    list->error = g_strdup(why ? why : "It couldn't be fetched");
+    list->busy = false;
+    ++filters_serial;
+    poke();
+}
+
+static void install(FilterList *list, WebKitUserContentFilter *filter)
+{
+    g_clear_object(&list->filter);
+    list->filter = filter;
+    g_clear_pointer(&list->error, g_free);
+    filters_changed();
+}
+
+static void list_saved(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GError *error = NULL;
+    WebKitUserContentFilter *filter =
+        webkit_user_content_filter_store_save_finish(WEBKIT_USER_CONTENT_FILTER_STORE(source), result, &error);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_error_free(error);
+        return; // and the list's gone
+    }
+    FilterList *list = data;
+    if (filter) {
+        note_fetched(list);
+        install(list, filter);
+        list->busy = false;
+    } else
+        list_failed(list, error ? error->message : NULL); // not rules WebKit can read
+    if (error)
+        g_error_free(error);
+}
+
+static void list_fetched(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GError *error = NULL;
+    GBytes *body = soup_session_send_and_read_finish(SOUP_SESSION(source), result, &error);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_error_free(error);
+        if (body)
+            g_bytes_unref(body);
+        return;
+    }
+    FilterList *list = data;
+    SoupMessage *message = soup_session_get_async_result_message(SOUP_SESSION(source), result);
+    const guint status = message ? soup_message_get_status(message) : 0;
+    if (body && SOUP_STATUS_IS_SUCCESSFUL(status) && g_bytes_get_size(body))
+        webkit_user_content_filter_store_save(filter_store, list->id, body, list->cancel, list_saved, list);
+    else if (error)
+        list_failed(list, error->message);
+    else {
+        char *why = g_strdup_printf("The server answered %u %s", status,
+                                    message && soup_message_get_reason_phrase(message) ? soup_message_get_reason_phrase(message) : "");
+        list_failed(list, why);
+        g_free(why);
+    }
+    if (body)
+        g_bytes_unref(body);
+    if (error)
+        g_error_free(error);
+}
+
+static void fetch_list(FilterList *list)
+{
+    list->busy = true;
+    if (!filter_session)
+        filter_session = soup_session_new_with_options("timeout", 120, NULL);
+    SoupMessage *message = soup_message_new(SOUP_METHOD_GET, list->url);
+    if (!message) {
+        list_failed(list, "That isn't a web address");
+        return;
+    }
+    soup_session_send_and_read_async(filter_session, message, G_PRIORITY_LOW, list->cancel, list_fetched, list);
+    g_object_unref(message);
+    ++filters_serial;
+    poke();
+}
+
+static void list_loaded(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GError *error = NULL;
+    WebKitUserContentFilter *filter =
+        webkit_user_content_filter_store_load_finish(WEBKIT_USER_CONTENT_FILTER_STORE(source), result, &error);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_error_free(error);
+        return;
+    }
+    if (error)
+        g_error_free(error);
+    FilterList *list = data;
+    if (filter)
+        install(list, filter); // used while a newer one's fetched, if it's due
+    const gint64 age = g_get_real_time() / G_USEC_PER_SEC - fetched_at(list->id);
+    if (!filter || age < 0 || age >= (gint64) filter_max_age)
+        fetch_list(list);
+    else {
+        list->busy = false;
+        ++filters_serial;
+        poke();
+    }
+}
+
+void mw_content_filters(const char *folder, const char *const *urls, unsigned max_age_seconds)
+{
+    g_clear_pointer(&filter_lists, g_ptr_array_unref);
+    filter_max_age = max_age_seconds;
+    if (folder && g_strcmp0(folder, filter_folder) != 0) {
+        g_free(filter_folder);
+        filter_folder = g_strdup(folder);
+        g_mkdir_with_parents(folder, 0700);
+        g_clear_object(&filter_store);
+        filter_store = webkit_user_content_filter_store_new(folder);
+    }
+    if (urls && *urls && filter_store) {
+        filter_lists = g_ptr_array_new_with_free_func(free_filter_list);
+        for (const char *const *url = urls; *url; ++url) {
+            FilterList *list = g_new0(FilterList, 1);
+            list->url = g_strdup(*url);
+            list->id = g_compute_checksum_for_string(G_CHECKSUM_SHA256, *url, -1);
+            list->cancel = g_cancellable_new();
+            list->busy = true;
+            g_ptr_array_add(filter_lists, list);
+            webkit_user_content_filter_store_load(filter_store, list->id, list->cancel, list_loaded, list);
+        }
+    }
+    filters_changed();
+}
+
+void mw_content_filters_update(void)
+{
+    for (unsigned i = 0; filter_lists && i < filter_lists->len; ++i) {
+        FilterList *list = g_ptr_array_index(filter_lists, i);
+        if (!list->busy)
+            fetch_list(list);
+    }
+}
+
+MWFilters mw_content_filters_state(void)
+{
+    MWFilters state = { .serial = filters_serial };
+    for (unsigned i = 0; filter_lists && i < filter_lists->len; ++i) {
+        FilterList *list = g_ptr_array_index(filter_lists, i);
+        ++state.lists;
+        state.ready += list->filter != NULL;
+        state.busy += list->busy;
+        const gint64 at = fetched_at(list->id);
+        if (at > state.updated)
+            state.updated = at;
+        if (list->error && !state.error)
+            state.error = list->error;
+    }
+    if (!state.error)
+        state.error = "";
+    return state;
+}
+
+void mw_content_filter_exceptions(const char *const *hosts)
+{
+    g_clear_pointer(&filter_exceptions, g_hash_table_unref);
+    if (hosts && *hosts) {
+        filter_exceptions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+        for (const char *const *host = hosts; *host; ++host)
+            if (**host)
+                g_hash_table_add(filter_exceptions, g_ascii_strdown(*host, -1));
+    }
+    for (GList *l = live_views; l; l = l->next) {
+        MWView *view = l->data;
+        filter_for(view, webkit_web_view_get_uri(view->web));
+    }
+    poke();
+}
+
+/* ---- Spelling -------------------------------------------------------------------------------- */
+
+void mw_set_spell_checking(bool on, const char *const *languages)
+{
+    WebKitWebContext *context = webkit_web_context_get_default();
+    if (on) {
+        // The desktop's languages, as Enchant names its dictionaries -- en_GB, not en_GB.UTF-8
+        GPtrArray *wanted = g_ptr_array_new_with_free_func(g_free);
+        const char *const *names = languages && *languages ? languages : g_get_language_names();
+        for (const char *const *name = names; *name; ++name) {
+            if (!strcmp(*name, "C") || !strcmp(*name, "POSIX") || strchr(*name, '.') || strchr(*name, '@'))
+                continue;
+            g_ptr_array_add(wanted, g_strdup(*name));
+        }
+        g_ptr_array_add(wanted, NULL);
+        webkit_web_context_set_spell_checking_languages(context, (const char *const *) wanted->pdata);
+        g_ptr_array_unref(wanted);
+    }
+    webkit_web_context_set_spell_checking_enabled(context, on);
 }
 
 /* ---- Page icons ------------------------------------------------------------------------------ */
@@ -1528,6 +1851,8 @@ typedef struct {
     WebKitScriptDialog *dialog;
     GObject *object;
     gulong handler; // the object's signal that the request's gone, connected while it's waiting
+    void *data;     // what a request of mayfair-web's own holds, freed with it
+    GDestroyNotify free_data;
 } Pending;
 
 static void clear_item(void *data)
@@ -1545,6 +1870,8 @@ static void free_pending(Pending *p)
     if (p->dialog)
         webkit_script_dialog_unref(p->dialog);
     g_clear_object(&p->object);
+    if (p->free_data)
+        p->free_data(p->data);
     if (p->items)
         g_array_free(p->items, TRUE);
     g_free(p->message);
@@ -1554,6 +1881,8 @@ static void free_pending(Pending *p)
     g_free(p->media_uri);
     g_free(p);
 }
+
+static void store_login(void *candidate);
 
 static Pending *ask(MWView *view, MWRequestKind kind)
 {
@@ -1980,6 +2309,10 @@ void mw_answer(MWView *view, unsigned id, bool ok, unsigned index, const char *t
         else
             webkit_notification_close(WEBKIT_NOTIFICATION(p->object));
         break;
+    case MW_REQUEST_SAVE_PASSWORD:
+        if (ok)
+            store_login(p->data);
+        break;
     case MW_REQUEST_WITHDRAWN:
         break;
     }
@@ -1998,6 +2331,8 @@ static void turn_down_requests(MWView *view)
 /* ---- Views the page opens, and its other wishes ---------------------------------------------- */
 
 static void connect_view(MWView *view);
+static bool password_manager;
+static void watch_logins(MWView *view, bool on);
 
 static void apply_settings(WebKitWebView *web)
 {
@@ -2036,6 +2371,11 @@ static bool adopt_web_view(MWView *view)
     MAYFAIR_VIEW(view->wpe)->owner = view;
     apply_settings(view->web);
     connect_view(view);
+    live_views = g_list_prepend(live_views, view);
+    apply_filters(view);
+    view->keyring = g_cancellable_new();
+    if (password_manager)
+        watch_logins(view, true);
     ++views;
     poke();
     return true;
@@ -2049,7 +2389,10 @@ static WebKitWebView *create(WebKitWebView *web, WebKitNavigationAction *action,
 {
     MWView *opened = new_view();
     // Its display and session are the page's
-    opened->web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "related-view", web, NULL);
+    // and its user content -- the filters, the password script -- its own
+    WebKitUserContentManager *content = webkit_user_content_manager_new();
+    opened->web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "related-view", web, "user-content-manager", content, NULL);
+    g_object_unref(content);
     WebKitWebView *made = opened->web;
     if (!adopt_web_view(opened))
         return NULL;
@@ -2159,7 +2502,10 @@ MWView *mw_create(bool ephemeral)
         return NULL;
     MWView *view = new_view();
     WebKitNetworkSession *session = session_for(ephemeral);
-    view->web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display, "network-session", session, NULL);
+    WebKitUserContentManager *content = webkit_user_content_manager_new(); // filters and scripts, its own
+    view->web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display, "network-session", session,
+                             "user-content-manager", content, NULL);
+    g_object_unref(content);
     g_object_unref(session);
     return adopt_web_view(view) ? view : NULL;
 }
@@ -2208,10 +2554,17 @@ void mw_destroy(MWView *view)
         g_cancellable_cancel(view->colouring);
         g_clear_object(&view->colouring);
     }
+    if (view->keyring) {
+        g_cancellable_cancel(view->keyring);
+        g_clear_object(&view->keyring);
+    }
     g_clear_object(&view->bad_certificate);
     g_free(view->bad_uri);
     g_free(view->error);
     g_free(view->cursor);
+    if (view->watching_logins)
+        watch_logins(view, false);
+    live_views = g_list_remove(live_views, view);
     g_free(view);
     --views;
     poke();
@@ -2337,6 +2690,675 @@ char *mw_take_new_window(MWView *view, bool *background)
 }
 
 void mw_free(void *data) { g_free(data); }
+
+/* ---- Passwords ------------------------------------------------------------------------------- */
+
+/*
+    libsecret, opened at run time, as much of it as is used; and the schema GNOME Web keeps its
+    logins under, so each finds the other's. Its types are libsecret's own, which haven't changed
+    since they were made.
+*/
+typedef struct {
+    const char *name;
+    int type; // SECRET_SCHEMA_ATTRIBUTE_STRING, 0
+} SecretSchemaAttribute;
+typedef struct {
+    const char *name;
+    int flags;
+    SecretSchemaAttribute attributes[32];
+    int reserved;
+    void *reserved1, *reserved2, *reserved3, *reserved4, *reserved5, *reserved6, *reserved7;
+} SecretSchema;
+enum { SECRET_SEARCH_ALL = 1 << 1, SECRET_SEARCH_UNLOCK = 1 << 2, SECRET_SEARCH_LOAD_SECRETS = 1 << 3 };
+
+static const SecretSchema login_schema = {
+    "org.epiphany.FormPassword", 0,
+    { { "id", 0 }, { "uri", 0 }, { "target_origin", 0 }, { "form_username", 0 }, { "form_password", 0 },
+      { "username", 0 }, { "server_time_modified", 0 }, { NULL, 0 } },
+    0, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+};
+
+static struct {
+    void (*storev)(const SecretSchema *, GHashTable *, const char *, const char *, const char *,
+                   GCancellable *, GAsyncReadyCallback, gpointer);
+    gboolean (*store_finish)(GAsyncResult *, GError **);
+    void (*searchv)(const SecretSchema *, GHashTable *, int, GCancellable *, GAsyncReadyCallback, gpointer);
+    GList *(*search_finish)(GAsyncResult *, GError **);
+    void (*clearv)(const SecretSchema *, GHashTable *, GCancellable *, GAsyncReadyCallback, gpointer);
+    gboolean (*clear_finish)(GAsyncResult *, GError **);
+    GHashTable *(*get_attributes)(gpointer);
+    guint64 (*get_modified)(gpointer);
+    void (*retrieve)(gpointer, GCancellable *, GAsyncReadyCallback, gpointer);
+    gpointer (*retrieve_finish)(gpointer, GAsyncResult *, GError **);
+    const char *(*value_text)(gpointer);
+    void (*value_unref)(gpointer);
+} secret;
+static int secret_opened; // 0 not yet tried, 1 open, -1 not there
+
+bool mw_passwords_available(void)
+{
+    if (secret_opened)
+        return secret_opened > 0;
+    secret_opened = -1;
+    void *lib = dlopen("libsecret-1.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (!lib)
+        return false;
+    struct { void **to; const char *name; } wanted[] = {
+        { (void **) &secret.storev, "secret_password_storev" },
+        { (void **) &secret.store_finish, "secret_password_store_finish" },
+        { (void **) &secret.searchv, "secret_password_searchv" },
+        { (void **) &secret.search_finish, "secret_password_search_finish" },
+        { (void **) &secret.clearv, "secret_password_clearv" },
+        { (void **) &secret.clear_finish, "secret_password_clear_finish" },
+        { (void **) &secret.get_attributes, "secret_retrievable_get_attributes" },
+        { (void **) &secret.get_modified, "secret_retrievable_get_modified" },
+        { (void **) &secret.retrieve, "secret_retrievable_retrieve_secret" },
+        { (void **) &secret.retrieve_finish, "secret_retrievable_retrieve_secret_finish" },
+        { (void **) &secret.value_text, "secret_value_get_text" },
+        { (void **) &secret.value_unref, "secret_value_unref" },
+    };
+    for (size_t i = 0; i < G_N_ELEMENTS(wanted); ++i)
+        if (!(*wanted[i].to = dlsym(lib, wanted[i].name))) {
+            dlclose(lib); // older than 0.19
+            return false;
+        }
+    secret_opened = 1;
+    return true;
+}
+
+// A password out of memory: written over before it's freed
+static void wipe(char *text)
+{
+    if (!text)
+        return;
+    volatile char *p = text;
+    while (*p)
+        *p++ = 0;
+    g_free(text);
+}
+
+static GHashTable *new_attributes(void)
+{
+    return g_hash_table_new_full(g_str_hash, g_str_equal, NULL, g_free);
+}
+
+/*
+    In every top-level page of a view watching logins, in a world of its own, out of the page's
+    scripts' reach: says where a sign-in form is, so it can be filled, and what it's sent with.
+    A form for a new password -- a second password field to repeat it -- is neither.
+*/
+static const char login_script[] =
+    "(function () {\n"
+    "  'use strict';\n"
+    "  const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mayfairPasswords;\n"
+    "  if (window !== window.top || !handler || window.__mayfairLogins) return;\n"
+    "  window.__mayfairLogins = true;\n"
+    "  const textual = e => ['text', 'email', 'tel'].includes(e.type);\n"
+    "  const usable = e => !e.disabled && !e.readOnly && !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);\n"
+    "  function find(scope) {\n"
+    "    const inputs = Array.from(scope.querySelectorAll('input'));\n"
+    "    const passwords = inputs.filter(e => e.type === 'password' && usable(e));\n"
+    "    if (passwords.length !== 1) return null;\n"
+    "    const password = passwords[0];\n"
+    "    let user = null;\n"
+    "    for (let i = inputs.indexOf(password) - 1; i >= 0 && !user; i--)\n"
+    "      if (textual(inputs[i]) && usable(inputs[i])) user = inputs[i];\n"
+    "    return { user, password };\n"
+    "  }\n"
+    "  function userName(scope, found) {\n"
+    "    if (found.user && found.user.value) return found.user.value;\n"
+    "    const named = scope.querySelector('input[autocomplete~=username]');\n"
+    "    return named ? named.value : '';\n"
+    "  }\n"
+    "  const scopes = new Set();\n"
+    "  function look() {\n"
+    "    for (const field of document.querySelectorAll('input[type=password]')) {\n"
+    "      const scope = field.form || document;\n"
+    "      if (scopes.has(scope)) continue;\n"
+    "      const found = find(scope);\n"
+    "      if (!found) continue;\n"
+    "      scopes.add(scope);\n"
+    "      handler.postMessage({ kind: 'form', secure: window.isSecureContext, username: userName(scope, found) });\n"
+    "    }\n"
+    "  }\n"
+    "  function put(field, value) {\n"
+    "    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value);\n"
+    "    field.dispatchEvent(new Event('input', { bubbles: true }));\n"
+    "    field.dispatchEvent(new Event('change', { bubbles: true }));\n"
+    "  }\n"
+    "  window.__mayfairFill = function (username, password) {\n"
+    "    for (const scope of scopes) {\n"
+    "      const found = find(scope);\n"
+    "      if (!found || (found.user && found.user.value && found.user.value !== username)) continue;\n"
+    "      if (found.user && !found.user.value && username) put(found.user, username);\n"
+    "      if (!found.password.value) put(found.password, password);\n"
+    "    }\n"
+    "  };\n"
+    "  let sent = '';\n"
+    "  function signIn(scope) {\n"
+    "    const found = find(scope);\n"
+    "    if (!found || !found.password.value) return;\n"
+    "    const username = userName(scope, found);\n"
+    "    if (sent === username + '\\n' + found.password.value) return;\n"
+    "    sent = username + '\\n' + found.password.value;\n"
+    "    let target = location.origin;\n"
+    "    try { if (scope.action) target = new URL(scope.action, location.href).origin; } catch (e) {}\n"
+    "    handler.postMessage({ kind: 'submit', target, username, password: found.password.value,\n"
+    "                          usernameField: found.user ? (found.user.name || found.user.id) : '',\n"
+    "                          passwordField: found.password.name || found.password.id });\n"
+    "  }\n"
+    "  document.addEventListener('submit', e => signIn(e.target), true);\n"
+    "  document.addEventListener('click', e => {\n"
+    "    const button = e.target.closest && e.target.closest('button, input[type=submit], [role=button]');\n"
+    "    if (!button || (button.form && button.type !== 'submit')) return;\n"
+    "    signIn(button.form || button.closest('form') || document);\n"
+    "  }, true);\n"
+    "  document.addEventListener('keydown', e => {\n"
+    "    if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT') signIn(e.target.form || document);\n"
+    "  }, true);\n"
+    "  let waiting = 0;\n"
+    "  new MutationObserver(() => {\n"
+    "    if (!waiting) waiting = setTimeout(() => { waiting = 0; look(); }, 400);\n"
+    "  }).observe(document.documentElement, { childList: true, subtree: true });\n"
+    "  look();\n"
+    "})();\n";
+
+static WebKitUserScript *login_user_script;
+
+static char *js_property(JSCValue *value, const char *name)
+{
+    JSCValue *v = jsc_value_object_get_property(value, name);
+    char *text = v && jsc_value_is_string(v) ? jsc_value_to_string(v) : NULL;
+    if (v)
+        g_object_unref(v);
+    return text;
+}
+
+// `text` as a JavaScript string literal, appended
+static void js_string(GString *out, const char *text)
+{
+    g_string_append_c(out, '"');
+    for (const unsigned char *c = (const unsigned char *) (text ? text : ""); *c; ++c) {
+        if (*c == '"' || *c == '\\')
+            g_string_append_printf(out, "\\%c", *c);
+        else if (*c < 0x20)
+            g_string_append_printf(out, "\\u%04x", *c);
+        else if (c[0] == 0xe2 && c[1] == 0x80 && (c[2] == 0xa8 || c[2] == 0xa9)) {
+            g_string_append_printf(out, "\\u%s", c[2] == 0xa8 ? "2028" : "2029"); // line breaks to JavaScript
+            c += 2;
+        } else
+            g_string_append_c(out, (char) *c);
+    }
+    g_string_append_c(out, '"');
+}
+
+// The view's page's origin, https://example.com: what its logins are kept under
+static char *page_origin(MWView *view)
+{
+    const char *uri = webkit_web_view_get_uri(view->web);
+    if (!uri)
+        return NULL;
+    WebKitSecurityOrigin *origin = webkit_security_origin_new_for_uri(uri);
+    char *text = origin ? webkit_security_origin_to_string(origin) : NULL;
+    if (origin)
+        webkit_security_origin_unref(origin);
+    return text;
+}
+
+typedef struct {
+    MWView *view;
+    char *origin, *username; // the page's, and the name typed in its form, if one was
+} Fill;
+
+static void free_fill(Fill *fill)
+{
+    g_free(fill->origin);
+    g_free(fill->username);
+    g_free(fill);
+}
+
+static void fill_retrieved(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GError *error = NULL;
+    gpointer value = secret.retrieve_finish(source, result, &error);
+    Fill *fill = data;
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) || !value) {
+        if (error)
+            g_error_free(error);
+        free_fill(fill);
+        return; // the view's gone, or the keyring wouldn't say
+    }
+    // Still the page it was asked for
+    char *origin = page_origin(fill->view);
+    const char *password = secret.value_text(value);
+    if (password && !g_strcmp0(origin, fill->origin)) {
+        GHashTable *attributes = secret.get_attributes(source);
+        GString *call = g_string_new("window.__mayfairFill && window.__mayfairFill(");
+        js_string(call, g_hash_table_lookup(attributes, "username"));
+        g_string_append_c(call, ',');
+        js_string(call, password);
+        g_string_append(call, ")");
+        webkit_web_view_evaluate_javascript(fill->view->web, call->str, (gssize) call->len, "mayfair", NULL,
+                                            NULL, NULL, NULL);
+        memset(call->str, 0, call->len);
+        g_string_free(call, TRUE);
+        g_hash_table_unref(attributes);
+    }
+    g_free(origin);
+    secret.value_unref(value);
+    free_fill(fill);
+}
+
+/*
+    The logins kept for the page's site: the one for the name typed, if one was, or else the one
+    used last, is filled in.
+*/
+static void fill_found(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void) source;
+    GError *error = NULL;
+    GList *found = secret.search_finish(result, &error);
+    Fill *fill = data;
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) || !found) {
+        if (error)
+            g_error_free(error);
+        free_fill(fill);
+        return;
+    }
+    gpointer best = NULL;
+    guint64 newest = 0;
+    for (GList *l = found; l; l = l->next) {
+        GHashTable *attributes = secret.get_attributes(l->data);
+        const bool named = fill->username && *fill->username
+                           && !g_strcmp0(g_hash_table_lookup(attributes, "username"), fill->username);
+        const guint64 modified = secret.get_modified(l->data);
+        if (named || (!(fill->username && *fill->username) && (!best || modified > newest))) {
+            best = l->data;
+            newest = modified;
+        }
+        g_hash_table_unref(attributes);
+        if (named)
+            break;
+    }
+    if (best)
+        secret.retrieve(best, fill->view->keyring, fill_retrieved, fill);
+    else
+        free_fill(fill);
+    g_list_free_full(found, g_object_unref);
+}
+
+typedef struct {
+    MWView *view;
+    char *origin, *target, *username, *password, *username_field, *password_field;
+    char *id; // the login it replaces, if there's one for that name
+} Candidate;
+
+static void free_candidate(void *data)
+{
+    Candidate *c = data;
+    g_free(c->origin);
+    g_free(c->target);
+    g_free(c->username);
+    wipe(c->password);
+    g_free(c->username_field);
+    g_free(c->password_field);
+    g_free(c->id);
+    g_free(c);
+}
+
+static void login_stored(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void) source;
+    (void) data;
+    GError *error = NULL;
+    if (!secret.store_finish(result, &error) && error) {
+        g_warning("mayfair-web: the password couldn't be kept: %s", error->message);
+        g_error_free(error);
+    }
+}
+
+// Kept in the keyring, as the app said it should be
+static void store_login(void *data)
+{
+    Candidate *c = data;
+    if (!c || !mw_passwords_available())
+        return;
+    GHashTable *attributes = new_attributes();
+    char *uuid = c->id ? NULL : g_uuid_string_random();
+    g_hash_table_insert(attributes, "id", c->id ? g_strdup(c->id) : g_strdup_printf("{%s}", uuid));
+    g_free(uuid);
+    g_hash_table_insert(attributes, "uri", g_strdup(c->origin));
+    g_hash_table_insert(attributes, "target_origin", g_strdup(c->target ? c->target : c->origin));
+    if (c->username && *c->username)
+        g_hash_table_insert(attributes, "username", g_strdup(c->username));
+    if (c->username_field && *c->username_field)
+        g_hash_table_insert(attributes, "form_username", g_strdup(c->username_field));
+    if (c->password_field && *c->password_field)
+        g_hash_table_insert(attributes, "form_password", g_strdup(c->password_field));
+    char *label = c->username && *c->username
+                  ? g_strdup_printf("Password for %s in a form in %s", c->username, c->origin)
+                  : g_strdup_printf("Password in a form in %s", c->origin);
+    secret.storev(&login_schema, attributes, NULL, label, c->password, NULL, login_stored, NULL);
+    g_free(label);
+    g_hash_table_unref(attributes);
+}
+
+static void ask_to_keep(Candidate *c, bool replacing);
+
+static void candidate_compared(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GError *error = NULL;
+    gpointer value = secret.retrieve_finish(source, result, &error);
+    Candidate *c = data;
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_error_free(error);
+        free_candidate(c);
+        return;
+    }
+    if (error)
+        g_error_free(error);
+    const bool same = value && !g_strcmp0(secret.value_text(value), c->password);
+    if (value)
+        secret.value_unref(value);
+    if (same)
+        free_candidate(c); // kept already, as it is
+    else
+        ask_to_keep(c, true);
+}
+
+// Whether there's a login kept for that name already, and if so whether it's this password
+static void candidate_checked(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void) source;
+    GError *error = NULL;
+    GList *found = secret.search_finish(result, &error);
+    Candidate *c = data;
+    if (error) {
+        // Cancelled, the view gone; or there's no keyring to keep it in, so it isn't asked
+        g_error_free(error);
+        g_list_free_full(found, g_object_unref);
+        free_candidate(c);
+        return;
+    }
+    if (!found) {
+        ask_to_keep(c, false);
+        return;
+    }
+    // One's kept for that name: replaced, if the password's another, keeping its id
+    GHashTable *attributes = secret.get_attributes(found->data);
+    c->id = g_strdup(g_hash_table_lookup(attributes, "id"));
+    g_hash_table_unref(attributes);
+    secret.retrieve(found->data, c->view->keyring, candidate_compared, c);
+    g_list_free_full(found, g_object_unref);
+}
+
+static void ask_to_keep(Candidate *c, bool replacing)
+{
+    MWView *view = c->view;
+    // One question a site and name: the last sign-in's replaces one not yet answered
+    for (GList *l = view->requests.head; l; l = l->next) {
+        Pending *p = l->data;
+        if (p->kind == MW_REQUEST_SAVE_PASSWORD && !p->taken && !g_strcmp0(p->uri, c->origin)
+            && !g_strcmp0(p->text, c->username)) {
+            p->free_data(p->data);
+            p->data = c;
+            return;
+        }
+    }
+    Pending *p = ask(view, MW_REQUEST_SAVE_PASSWORD);
+    p->uri = g_strdup(c->origin);
+    p->text = g_strdup(c->username);
+    p->flags = replacing ? MW_REQUEST_RETRY : 0;
+    p->data = c;
+    p->free_data = free_candidate;
+}
+
+// What the script in the page says: a sign-in form's there, or one's been sent
+static void login_message(WebKitUserContentManager *content, JSCValue *message, MWView *view)
+{
+    (void) content;
+    if (!jsc_value_is_object(message) || !mw_passwords_available())
+        return;
+    char *kind = js_property(message, "kind");
+    char *origin = page_origin(view); // the page's own, whatever it says
+    if (!kind || !origin) {
+        g_free(kind);
+        g_free(origin);
+        return;
+    }
+    if (!strcmp(kind, "form")) {
+        JSCValue *secure = jsc_value_object_get_property(message, "secure");
+        const bool fill_it = secure && jsc_value_to_boolean(secure);
+        if (secure)
+            g_object_unref(secure);
+        if (fill_it) {
+            Fill *fill = g_new0(Fill, 1);
+            fill->view = view;
+            fill->origin = g_strdup(origin);
+            fill->username = js_property(message, "username");
+            GHashTable *attributes = new_attributes();
+            g_hash_table_insert(attributes, "uri", g_strdup(origin));
+            secret.searchv(&login_schema, attributes, SECRET_SEARCH_ALL | SECRET_SEARCH_UNLOCK | SECRET_SEARCH_LOAD_SECRETS,
+                           view->keyring, fill_found, fill);
+            g_hash_table_unref(attributes);
+        }
+    } else if (!strcmp(kind, "submit")
+               && !webkit_network_session_is_ephemeral(webkit_web_view_get_network_session(view->web))) {
+        Candidate *c = g_new0(Candidate, 1);
+        c->view = view;
+        c->origin = g_strdup(origin);
+        c->target = js_property(message, "target");
+        c->username = js_property(message, "username");
+        c->password = js_property(message, "password");
+        c->username_field = js_property(message, "usernameField");
+        c->password_field = js_property(message, "passwordField");
+        if (!c->username)
+            c->username = g_strdup("");
+        if (!c->password || !*c->password) {
+            free_candidate(c);
+        } else {
+            GHashTable *attributes = new_attributes();
+            g_hash_table_insert(attributes, "uri", g_strdup(origin));
+            g_hash_table_insert(attributes, "username", g_strdup(c->username));
+            secret.searchv(&login_schema, attributes, SECRET_SEARCH_ALL | SECRET_SEARCH_UNLOCK | SECRET_SEARCH_LOAD_SECRETS,
+                           view->keyring, candidate_checked, c);
+            g_hash_table_unref(attributes);
+        }
+    }
+    g_free(kind);
+    g_free(origin);
+}
+
+static void watch_logins(MWView *view, bool on)
+{
+    if (on == view->watching_logins || (on && !mw_passwords_available()))
+        return;
+    view->watching_logins = on;
+    WebKitUserContentManager *content = webkit_web_view_get_user_content_manager(view->web);
+    if (on) {
+        if (!login_user_script)
+            login_user_script = webkit_user_script_new_for_world(login_script, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                                                 WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END,
+                                                                 "mayfair", NULL, NULL);
+        g_signal_connect(content, "script-message-received::mayfairPasswords", G_CALLBACK(login_message), view);
+        webkit_user_content_manager_register_script_message_handler(content, "mayfairPasswords", "mayfair");
+        webkit_user_content_manager_add_script(content, login_user_script);
+    } else {
+        webkit_user_content_manager_remove_script(content, login_user_script);
+        webkit_user_content_manager_unregister_script_message_handler(content, "mayfairPasswords", "mayfair");
+        g_signal_handlers_disconnect_by_func(content, G_CALLBACK(login_message), view);
+    }
+}
+
+void mw_set_password_manager(bool on)
+{
+    password_manager = on;
+    for (GList *l = live_views; l; l = l->next)
+        watch_logins(l->data, on);
+}
+
+/* The saved logins, for a list of them */
+
+typedef struct {
+    char *origin, *username, *password, *id;
+    gint64 modified;
+} Login;
+
+static GPtrArray *logins;       // Login, while they're read
+static GCancellable *logins_reading;
+static unsigned logins_serial, logins_waiting;
+static char *logins_error;
+
+static void free_login(void *data)
+{
+    Login *login = data;
+    g_free(login->origin);
+    g_free(login->username);
+    wipe(login->password);
+    g_free(login->id);
+    g_free(login);
+}
+
+static int by_site(gconstpointer a, gconstpointer b)
+{
+    const Login *x = *(Login *const *) a, *y = *(Login *const *) b;
+    const int site = g_strcmp0(x->origin, y->origin);
+    return site ? site : g_strcmp0(x->username, y->username);
+}
+
+static void logins_in(void)
+{
+    g_ptr_array_sort(logins, by_site);
+    ++logins_serial;
+    poke();
+}
+
+typedef struct {
+    Login *login;
+} Reading;
+
+static void login_retrieved(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GError *error = NULL;
+    gpointer value = secret.retrieve_finish(source, result, &error);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_error_free(error);
+        return; // read again, or let go: the login's gone
+    }
+    if (error)
+        g_error_free(error);
+    Login *login = data;
+    if (value) {
+        login->password = g_strdup(secret.value_text(value));
+        secret.value_unref(value);
+    }
+    if (!--logins_waiting)
+        logins_in();
+}
+
+static void logins_found(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void) source;
+    (void) data;
+    GError *error = NULL;
+    GList *found = secret.search_finish(result, &error);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_error_free(error);
+        return;
+    }
+    if (error) {
+        g_free(logins_error);
+        logins_error = g_strdup(error->message);
+        g_error_free(error);
+    }
+    logins_waiting = g_list_length(found);
+    for (GList *l = found; l; l = l->next) {
+        GHashTable *attributes = secret.get_attributes(l->data);
+        Login *login = g_new0(Login, 1);
+        login->origin = g_strdup(g_hash_table_lookup(attributes, "uri"));
+        login->username = g_strdup(g_hash_table_lookup(attributes, "username"));
+        login->id = g_strdup(g_hash_table_lookup(attributes, "id"));
+        login->modified = (gint64) secret.get_modified(l->data);
+        g_hash_table_unref(attributes);
+        g_ptr_array_add(logins, login);
+        secret.retrieve(l->data, logins_reading, login_retrieved, login);
+    }
+    g_list_free_full(found, g_object_unref);
+    if (!logins_waiting)
+        logins_in();
+}
+
+void mw_passwords_let_go(void)
+{
+    if (logins_reading) {
+        g_cancellable_cancel(logins_reading);
+        g_clear_object(&logins_reading);
+    }
+    g_clear_pointer(&logins, g_ptr_array_unref);
+    g_clear_pointer(&logins_error, g_free);
+    logins_waiting = 0;
+}
+
+void mw_passwords_read(void)
+{
+    mw_passwords_let_go();
+    logins = g_ptr_array_new_with_free_func(free_login);
+    if (!mw_passwords_available()) {
+        logins_error = g_strdup("There's no libsecret to read the keyring with");
+        logins_in();
+        return;
+    }
+    logins_reading = g_cancellable_new();
+    logins_waiting = 1; // the search itself
+    GHashTable *attributes = new_attributes();
+    secret.searchv(&login_schema, attributes, SECRET_SEARCH_ALL | SECRET_SEARCH_UNLOCK | SECRET_SEARCH_LOAD_SECRETS,
+                   logins_reading, logins_found, NULL);
+    g_hash_table_unref(attributes);
+}
+
+MWLogins mw_logins(void)
+{
+    return (MWLogins) { logins_serial, logins ? logins->len : 0, logins_waiting > 0, logins_error ? logins_error : "" };
+}
+
+MWLogin mw_login(unsigned index)
+{
+    if (!logins || index >= logins->len)
+        return (MWLogin) { "", "", "", 0 };
+    Login *login = g_ptr_array_index(logins, index);
+    return (MWLogin) { login->origin ? login->origin : "", login->username ? login->username : "",
+                       login->password ? login->password : "", login->modified };
+}
+
+static void login_cleared(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void) source;
+    (void) data;
+    GError *error = NULL;
+    if (!secret.clear_finish(result, &error) && error) {
+        g_warning("mayfair-web: the password couldn't be deleted: %s", error->message);
+        g_error_free(error);
+    }
+    if (logins)
+        mw_passwords_read(); // as it is now
+}
+
+void mw_login_forget(unsigned index)
+{
+    if (!logins || index >= logins->len || !mw_passwords_available())
+        return;
+    Login *login = g_ptr_array_index(logins, index);
+    GHashTable *attributes = new_attributes();
+    if (login->id)
+        g_hash_table_insert(attributes, "id", g_strdup(login->id));
+    else {
+        g_hash_table_insert(attributes, "uri", g_strdup(login->origin ? login->origin : ""));
+        if (login->username)
+            g_hash_table_insert(attributes, "username", g_strdup(login->username));
+    }
+    secret.clearv(&login_schema, attributes, NULL, login_cleared, NULL);
+    g_hash_table_unref(attributes);
+}
 
 /* ---- Input ----------------------------------------------------------------------------------- */
 

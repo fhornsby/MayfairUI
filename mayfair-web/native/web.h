@@ -167,6 +167,71 @@ void mw_frame_done(MWView *, uint64_t ticket);
 */
 bool mw_wait_for_frame(MWView *, unsigned timeout_us);
 
+/* ---- Passwords ---- */
+
+/*
+    Saving the passwords pages' sign-in forms are sent with, in the desktop's keyring (the Secret
+    Service, by way of libsecret, opened when it's first wanted), and filling them in when the page
+    is shown again -- on secure pages only. Kept as GNOME Web keeps them, so each finds the other's.
+    Views made while it's on, or there when it's switched on, watch their pages' forms; saving is
+    asked of the app (MW_REQUEST_SAVE_PASSWORD), and never done in an ephemeral view.
+*/
+void mw_set_password_manager(bool on);
+/// Whether libsecret's there to keep passwords with. A keyring that won't open shows as an error reading them.
+bool mw_passwords_available(void);
+
+/*
+    The saved logins, read into memory -- the passwords too -- for a list of them; mw_logins()
+    says once they're in. mw_passwords_let_go() wipes them from memory again.
+*/
+void mw_passwords_read(void);
+void mw_passwords_let_go(void);
+typedef struct {
+    unsigned serial;   // changes when they've been read, or failed to be
+    unsigned count;
+    bool reading;
+    const char *error; // why they couldn't be read: no keyring, say; "" if they could
+} MWLogins;
+MWLogins mw_logins(void);
+typedef struct {
+    const char *origin, *username, *password;
+    int64_t modified; // seconds since 1970
+} MWLogin;
+/// The login at `index`, by site then user name: its strings good until it's read again or let go.
+MWLogin mw_login(unsigned index);
+/// Deletes the login at `index` from the keyring, then reads them again.
+void mw_login_forget(unsigned index);
+
+/* ---- Content blocking, tracking prevention, spelling: for every view ---- */
+
+/*
+    Blocks what pages load as the lists of rules at `urls` say, in WebKit's content blocker format
+    (JSON), until it's called again; none, or NULL, for nothing blocked. Each list's fetched and
+    compiled into `folder` once, loaded from there after, and fetched again once it's older than
+    `max_age_seconds` -- the one there was used in the meantime. A view's new page is blocked from
+    as soon as it starts.
+*/
+void mw_content_filters(const char *folder, const char *const *urls, unsigned max_age_seconds);
+/// Fetches every list again now.
+void mw_content_filters_update(void);
+
+typedef struct {
+    unsigned serial;  // changes as any of the rest does
+    unsigned lists, ready, busy; // ready: in use; busy: being loaded or fetched
+    int64_t updated;  // when the newest was fetched, in seconds since 1970; 0 if none's been
+    const char *error; // why a fetch failed, "" if none has; good until the next call
+} MWFilters;
+MWFilters mw_content_filters_state(void);
+
+/// Sites whose pages aren't blocked, as hosts -- example.com takes in www.example.com. NULL-terminated.
+void mw_content_filter_exceptions(const char *const *hosts);
+
+/// WebKit's Intelligent Tracking Prevention: cookies from sites that only track, kept apart and cleared.
+void mw_set_tracking_prevention(bool on);
+
+/// Checks spelling in what's typed into pages, in `languages` -- en_GB, fr -- or the desktop's if NULL.
+void mw_set_spell_checking(bool on, const char *const *languages);
+
 MWState mw_state(MWView *);
 MWIcon mw_icon(MWView *);
 /*
@@ -235,8 +300,12 @@ typedef enum {
                            // MWHit's, say what's there -- uri a link, image_uri, media_uri. ok and index
     MW_REQUEST_NOTIFY,     // a notification: message is its title, text its body. ok if it was
                            // clicked, not if it was dismissed
-    MW_REQUEST_WITHDRAWN   // request `withdrawn` isn't wanted any more: a <select> closed by the
+    MW_REQUEST_WITHDRAWN,  // request `withdrawn` isn't wanted any more: a <select> closed by the
                            // page, a notification it took back. It isn't answered
+    MW_REQUEST_SAVE_PASSWORD // a page was signed in to with a password not in the keyring: uri is
+                           // the site, text the user name, and MW_REQUEST_RETRY says one's there
+                           // for that name already, to be replaced. ok to keep it. The password
+                           // itself isn't given: it only goes from the page to the keyring
 } MWRequestKind;
 
 enum {

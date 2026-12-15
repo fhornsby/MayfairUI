@@ -82,6 +82,7 @@ shorthand:
 | `permission` | `permissions`: camera, microphone, screen, location, notifications... | `accept()` or `decline()` |
 | `menu` | the context menu at `x`, `y`: WebKit's `items`; `hit` says if there's a link (`url`), image or video | `choose(index)` |
 | `notification` | a notification: `message` and `text` | `accept()` when it's clicked, `decline()` when it's dismissed |
+| `savePassword` | a sign-in with a password not yet kept: `url` is the site, `text` the user name; `retry` if one's kept for the name already | `accept()` keeps it |
 
 `decline()` turns any of them down. Without a handler, every request is turned down. A request
 the page stops waiting for (a `<select>` it closes, a notification it takes back) calls
@@ -99,6 +100,30 @@ images. Files go in that folder, renamed `name (2).ext` and so on if the name is
 folder set, such responses are ignored. `WebDownloads.list` gives each download's URL, path,
 progress, bytes received and status. `cancel(id)` stops a download, `forget(id)` removes it from
 the list, and `WebDownloads.onChanged` is called when any of them changes.
+
+### Blocking, tracking and spelling
+
+`WebContentBlocking.lists(folder, urls, maxAge)` blocks what pages load by lists of rules in
+WebKit's content blocker format (JSON), such as the uBlock Origin lists converted at
+[bnema/ublock-webkit-filters](https://github.com/bnema/ublock-webkit-filters), which GNOME Web
+uses too. Each list is fetched and compiled into `folder` once, loaded from there after, and
+fetched again once it's older than `maxAge`. WebKit takes up to 150,000 rules in a list.
+`exceptions(hosts)` lets sites through, `state` says how the lists are getting on, and
+`onChanged` is called when that changes. `trackingPrevention(true)` turns on WebKit's tracking
+prevention, and `spellChecking(true, languages)` checks spelling (with Enchant's dictionaries,
+in the desktop's languages unless others are given).
+
+PDFs open in the view, in WebKit's built-in PDF.js viewer.
+
+### Passwords
+
+`WebPasswords.enabled(true)` watches pages' sign-in forms. A secure page's form is filled in from
+the desktop keyring (the Secret Service, by way of libsecret, loaded when it's first needed), and
+a password a page is signed in to with is offered for keeping as a `savePassword` request. They're
+kept as GNOME Web keeps them, so each browser fills in what the other saved. Passwords go between
+the page and the keyring only; the app is told the site and user name. Ephemeral views never save.
+`WebPasswords.read()` reads every saved login for a list of them, `logins` has them once
+`onChanged` is called, `forget(index)` deletes one, and `letGo()` clears them from memory.
 
 ## Build and run
 

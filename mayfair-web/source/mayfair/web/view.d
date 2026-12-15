@@ -1519,6 +1519,8 @@ private final class WebLoop : Animation
     {
         mw_pump();
         WebDownloads.check();
+        WebContentBlocking.check();
+        WebPasswords.check();
         syncClipboard();
         // By index: an update a check asks for can't run now, but a listener can close a view
         for (size_t i = 0; i < mountedViews.length; i++)
@@ -1585,6 +1587,10 @@ final class PageRequest
                       /// there -- url a link and message its text, imageUrl, mediaUrl. choose(index) or decline()
         notification, /// a notification: message its title, text its body. accept() once it's clicked,
                       /// decline() once it's dismissed
+        savePassword = MW_REQUEST_SAVE_PASSWORD, /// a password the page was signed in to with, not
+                      /// yet kept: url is the site, text the user name, and retry says there's one
+                      /// kept for that name already, to be replaced. accept() keeps it in the keyring.
+                      /// The password itself isn't given: it goes from the page to the keyring alone
     }
 
     enum Permission : uint
@@ -1697,7 +1703,7 @@ package:
         if (kind == Kind.menu)
             hit = r.flags;
         multiple = (r.flags & MW_REQUEST_MULTIPLE) && kind == Kind.files;
-        retry = (r.flags & MW_REQUEST_RETRY) && kind == Kind.login;
+        retry = (r.flags & MW_REQUEST_RETRY) && (kind == Kind.login || kind == Kind.savePassword);
         proxy = (r.flags & MW_REQUEST_PROXY) && kind == Kind.login;
         x = r.x + view._left;
         y = r.y + view._top;
@@ -1816,4 +1822,163 @@ private:
         foreach (h; handlers)
             h();
     }
+}
+
+/// Content blocking's state, as WebContentBlocking.state has it.
+struct ContentBlockingState
+{
+    uint lists;   /// how many there are
+    uint ready;   /// in use
+    uint busy;    /// being loaded or fetched
+    long updated; /// when the newest was fetched, in seconds since 1970; 0 if none's been
+    string error; /// why a fetch failed
+}
+
+/*
+    Blocking what pages load -- ads, trackers -- by lists of rules in WebKit's content blocker
+    format, for every view; and WebKit's tracking prevention and spell checking, for every view
+    too. Call on the UI thread.
+
+        WebContentBlocking.lists(dataFolder ~ "/content-filters", [listUrl], 7.days);
+        WebContentBlocking.exceptions(["example.com"]);
+*/
+final abstract class WebContentBlocking
+{
+static:
+    /*
+        Blocks as the lists at `urls` say, until it's called again; none for nothing blocked. Each's
+        fetched and compiled into `folder` once, loaded from there after, and fetched again once
+        it's older than `maxAge` -- the one there's used in the meantime.
+    */
+    void lists(string folder, const(string)[] urls, Duration maxAge)
+    {
+        auto z = zList(urls);
+        mw_content_filters(toStringz(folder), z.ptr, cast(uint) min(maxAge.total!"seconds", uint.max));
+        check();
+    }
+
+    /// Fetches every list again now.
+    void update() { mw_content_filters_update(); }
+
+    ContentBlockingState state()
+    {
+        const f = mw_content_filters_state();
+        return ContentBlockingState(f.lists, f.ready, f.busy, f.updated, fromStringz(f.error).idup);
+    }
+
+    /// Sites whose pages aren't blocked, as hosts: example.com takes in www.example.com.
+    void exceptions(const(string)[] hosts)
+    {
+        auto z = zList(hosts);
+        mw_content_filter_exceptions(z.ptr);
+    }
+
+    /// WebKit's intelligent tracking prevention: third-party cookies and storage cut off from trackers.
+    void trackingPrevention(bool on) { mw_set_tracking_prevention(on); }
+
+    /// Spell checking what's typed into pages, in `languages` -- en_GB, fr -- or the desktop's if none.
+    void spellChecking(bool on, const(string)[] languages = null)
+    {
+        auto z = zList(languages);
+        mw_set_spell_checking(on, languages.length ? z.ptr : null);
+    }
+
+    /// Called whenever the state changes, at most once a pump of the web loop.
+    void onChanged(void delegate() handler) { handlers ~= handler; }
+
+package:
+    void check()
+    {
+        const now = mw_content_filters_state().serial;
+        if (now == seen)
+            return;
+        seen = now;
+        foreach (h; handlers)
+            h();
+    }
+
+private:
+    void delegate()[] handlers;
+    uint seen;
+}
+
+/// A login kept in the keyring, as WebPasswords.logins has it.
+struct WebLogin
+{
+    string site;     /// its origin: https://example.com
+    string username;
+    string password;
+    long modified;   /// seconds since 1970
+}
+
+/*
+    The passwords pages are signed in to with, kept in the desktop's keyring (the Secret Service,
+    by way of libsecret) as GNOME Web keeps them, and filled in when a secure page with the form
+    is shown again. Saving one is asked of the app, a PageRequest.Kind.savePassword; it never is
+    in an ephemeral view. Call on the UI thread.
+*/
+final abstract class WebPasswords
+{
+static:
+    /// Whether there's libsecret to keep them with.
+    bool available() { return mw_passwords_available(); }
+
+    /// Whether pages' sign-in forms are watched: filled in, and saving offered.
+    void enabled(bool on) { mw_set_password_manager(on); }
+
+    /*
+        Reads every login kept, passwords too, for a list of them: onChanged's called once they're
+        in, and logins has them. letGo() once they're not shown.
+    */
+    void read() { mw_passwords_read(); check(); }
+    void letGo() { mw_passwords_let_go(); }
+
+    /// Whether they're being read still.
+    bool reading() { return mw_logins().reading; }
+    /// Why they couldn't be read: no keyring, say.
+    string error() { return fromStringz(mw_logins().error).idup; }
+
+    /// Those read, by site then user name.
+    WebLogin[] logins()
+    {
+        WebLogin[] all;
+        foreach (i; 0 .. mw_logins().count)
+        {
+            const l = mw_login(i);
+            all ~= WebLogin(fromStringz(l.origin).idup, fromStringz(l.username).idup,
+                            fromStringz(l.password).idup, l.modified);
+        }
+        return all;
+    }
+
+    /// Deletes logins[index] from the keyring; they're read again.
+    void forget(size_t index) { mw_login_forget(cast(uint) index); }
+
+    /// Called once they've been read, or couldn't be.
+    void onChanged(void delegate() handler) { handlers ~= handler; }
+
+package:
+    void check()
+    {
+        const now = mw_logins().serial;
+        if (now == seen)
+            return;
+        seen = now;
+        foreach (h; handlers)
+            h();
+    }
+
+private:
+    void delegate()[] handlers;
+    uint seen;
+}
+
+/// `strings` as C strings, ending with null.
+private const(char)*[] zList(const(string)[] strings)
+{
+    const(char)*[] z;
+    foreach (s; strings)
+        z ~= toStringz(s);
+    z ~= null;
+    return z;
 }
