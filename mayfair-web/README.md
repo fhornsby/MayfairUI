@@ -171,10 +171,18 @@ rate without getting ahead of it. Mayfair hands each buffer back once the GPU ha
 reading it. No timer polls: WebKit's work for the UI thread wakes Mayfair's loop. Open
 `webkit://gpu` in the widget to see what WebKit's GPU process is using.
 
+While the widget is resized, WebKit is told the new size as soon as layout knows it, but its
+frame for that size comes a few frames later. Until then the last frame is drawn at its own size
+from the top left, not stretched, and any space beside it is filled with the page's background
+colour, which the widget reads from the page's CSS after each load. The page then looks as if it
+reaches the edges straight away, and only its content catches up. A layout that animates the
+widget's size makes WebKit lay the page out again on every frame. `DynamicSidebar`'s
+`slidesOverContent` stops that for a sidebar beside a page: the sidebar slides over the page,
+which takes its new width once.
+
 The widget runs in both Wayland and X11 windows. Use Ctrl+Tab or
 Ctrl+Shift+Tab to move focus out of the page. The widget
 currently handles mouse, wheel, touchpad (with WebKit's own kinetic scrolling where the
 window system says when the fingers lift) and physical-key input, and shows the page's
-pointer shapes. Native file pickers, downloads,
-popup windows, input method composition and the page's accessibility tree are outside the
+pointer shapes. Input method composition and the page's accessibility tree are outside the
 current integration.

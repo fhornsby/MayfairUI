@@ -286,6 +286,11 @@ protected:
         // own size while the window's being made smaller, is cut off at its edges
         _clip = tvg_shape_new();
         tvg_paint_set_clip(_holder, _clip); // held by the holder, and freed with it
+        // Under the page, in its colour: what's beside a frame for a smaller size, while the view's
+        // being made bigger, until WebKit catches up. Unseen until it's needed
+        _backdrop = tvg_shape_new();
+        tvg_paint_set_opacity(_backdrop, 0);
+        tvg_scene_add(_holder, _backdrop);
         _serial = 0;
         requestUpdate();
     }
@@ -307,7 +312,7 @@ protected:
         if (!goesOn)
             _sentWidth = _sentHeight = 0;
         // The holder goes with the widget's paints, and the picture in it with the holder
-        _holder = _picture = _clip = null;
+        _holder = _picture = _clip = _backdrop = null;
         forgetPictures();
         releaseTexture();
     }
@@ -326,6 +331,10 @@ protected:
             _width = width;
             _height = height;
             _scale = scale;
+            // To WebKit now, not at the next update a frame from now: the sooner it's asked, the
+            // sooner a frame of the new size comes
+            if (_browser && _sentWidth && _holder && !_closed && _width && _height)
+                sendSize();
             requestUpdate();
         }
     }
@@ -355,10 +364,7 @@ protected:
 
         if (_width && _height && (_width != _sentWidth || _height != _sentHeight || _scale != _sentScale))
         {
-            mw_viewport(_browser, _width, _height, _scale);
-            webLoop.lastWidth = _width;
-            webLoop.lastHeight = _height;
-            webLoop.lastScale = _scale;
+            sendSize();
             if (waitingToStart.length)
             {
                 auto waiting = waitingToStart;
@@ -366,9 +372,6 @@ protected:
                 foreach (view; waiting)
                     view.startHidden();
             }
-            _sentWidth = _width;
-            _sentHeight = _height;
-            _sentScale = _scale;
         }
         _active = shouldBeActive();
         mw_activity(_browser, _active, focused);
@@ -398,7 +401,26 @@ protected:
             const sy = fits ? _innerHeight / _shownHeight : 1 / frameScale;
             auto transform = Tvg_Matrix(sx, 0, x + _left, 0, sy, y + _top, 0, 0, 1);
             tvg_paint_set_transform(_picture, &transform);
+            /*
+                And beside one too small, the page's own background, as WebKit would draw it there,
+                not the window's behind it: the page looks to reach the edges at once, and only its
+                content catches up. White, as a page is unless it says, until it's known.
+            */
+            if (_backdrop)
+            {
+                tvg_shape_reset(_backdrop);
+                if (!fits)
+                {
+                    const colour = _pageColour ? _pageColour : 0xffffffff;
+                    tvg_shape_append_rect(_backdrop, x + _left, y + _top, _innerWidth, _innerHeight, 0, 0, true);
+                    tvg_shape_set_fill_color(_backdrop, (colour >> 16) & 0xff, (colour >> 8) & 0xff,
+                                             colour & 0xff, 255);
+                }
+                tvg_paint_set_opacity(_backdrop, fits ? 0 : 255);
+            }
         }
+        else if (_backdrop)
+            tvg_paint_set_opacity(_backdrop, 0);
         if (_clip)
         {
             tvg_shape_reset(_clip);
@@ -534,6 +556,8 @@ private:
     string _cursorName;
     ulong _serial;
     float _left = 0, _top = 0, _innerWidth = 0, _innerHeight = 0;
+    Tvg_Paint _backdrop;  // in the holder, under the picture: the page's colour beside a frame too small
+    uint _pageColour;     // the page's background, 0xAARRGGBB; 0 until it's known
     float _scale = 1, _sentScale = 1, _shownScale = 1;
     uint _iconSerial, _snapshotSerial, _snapshotWidth = 480;
     uint _width, _height, _sentWidth, _sentHeight, _shownWidth, _shownHeight;
@@ -576,6 +600,18 @@ private:
         if (_browser)
             navigate();
         requestUpdate();
+    }
+
+    /// Tells WebKit the size the view is now.
+    void sendSize() nothrow @nogc
+    {
+        mw_viewport(_browser, _width, _height, _scale);
+        webLoop.lastWidth = _width;
+        webLoop.lastHeight = _height;
+        webLoop.lastScale = _scale;
+        _sentWidth = _width;
+        _sentHeight = _height;
+        _sentScale = _scale;
     }
 
     // Views out of a window with somewhere to go, waiting for a view in one to start WebKit
@@ -1105,6 +1141,7 @@ private:
         if (!_closed) _setCertificateErrors(state.certificate_errors);
         if (!_closed) _setLoadError(nextError);
         if (!_closed) _setFullscreen(state.fullscreen);
+        if (!_closed) _pageColour = state.page_colour; // only drawn when it's needed: paint() reads it
         if (!_closed) _setProgress(state.progress);
         if (!_closed) _setCanGoBack(state.can_go_back);
         if (!_closed) _setCanGoForward(state.can_go_forward);

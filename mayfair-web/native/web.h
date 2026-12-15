@@ -44,6 +44,12 @@ typedef struct {
         GTlsCertificateFlags: 0 unless that's why it failed. mw_allow_certificate() lets it in.
     */
     unsigned certificate_errors;
+    /*
+        The page's background, as 0xAARRGGBB, read once it's loaded: what's beside a frame drawn
+        for a smaller size while the view's being made bigger, until WebKit catches up. 0 until
+        it's known.
+    */
+    uint32_t page_colour;
 } MWState;
 
 /*

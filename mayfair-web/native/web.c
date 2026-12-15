@@ -82,6 +82,8 @@ struct MWView {
     char *bad_uri;
     unsigned certificate_errors;
     int press_x, press_y; // where the last button went down: where a context menu goes
+    uint32_t page_colour;   // the page's background, 0xAARRGGBB, once it's known
+    GCancellable *colouring; // while it's being read
 };
 
 typedef struct {
@@ -918,13 +920,94 @@ void mw_screen(int width, int height, double scale, int refresh_mhz)
 
 /* ---- Views ----------------------------------------------------------------------------------- */
 
+/*
+    The page's background colour, from what CSS says for its root, or its body if that's
+    transparent, or the canvas's for its colour scheme if both are -- in a world of its own, where
+    the page's scripts can't get in the way.
+*/
+static const char page_colour_script[] =
+    "(function () {"
+    "  function clear(c) { return !c || c === 'transparent' || /^rgba\\(.*,\\s*0\\)$/.test(c); }"
+    "  var c = getComputedStyle(document.documentElement).backgroundColor;"
+    "  if (clear(c) && document.body) c = getComputedStyle(document.body).backgroundColor;"
+    "  if (clear(c)) {"
+    "    var scheme = getComputedStyle(document.documentElement).colorScheme;"
+    "    var dark = /dark/.test(scheme)"
+    "               && (!/light/.test(scheme) || matchMedia('(prefers-color-scheme: dark)').matches);"
+    "    c = dark ? 'rgb(18, 18, 18)' : 'rgb(255, 255, 255)';"
+    "  }"
+    "  return c;"
+    "})()";
+
+static int colour_channel(const char **c)
+{
+    while (**c && (**c < '0' || **c > '9') && **c != '.')
+        ++*c;
+    char *end = NULL;
+    const double v = g_ascii_strtod(*c, &end);
+    if (end == *c)
+        return -1;
+    *c = end;
+    return (int) CLAMP(v, 0, 255);
+}
+
+// "rgb(r, g, b)" or "rgba(r, g, b, a)", as getComputedStyle gives a colour, to 0xAARRGGBB; 0 if not
+static uint32_t parse_colour(const char *css)
+{
+    if (!css || (strncmp(css, "rgb(", 4) != 0 && strncmp(css, "rgba(", 5) != 0))
+        return 0;
+    const char *c = strchr(css, '(') + 1;
+    const int r = colour_channel(&c), g = colour_channel(&c), b = colour_channel(&c);
+    if (r < 0 || g < 0 || b < 0)
+        return 0;
+    // An alpha, if there is one, is 0 to 1; a page's partly see-through background is shown opaque
+    return 0xff000000u | (uint32_t) r << 16 | (uint32_t) g << 8 | (uint32_t) b;
+}
+
+// Called whether it was read or not. Cancelled means the view's gone: it isn't touched
+static void colour_read(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GError *error = NULL;
+    JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), result, &error);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_error_free(error);
+        return;
+    }
+    MWView *view = data;
+    g_clear_object(&view->colouring);
+    if (value) {
+        if (jsc_value_is_string(value)) {
+            char *css = jsc_value_to_string(value);
+            const uint32_t colour = parse_colour(css);
+            if (colour)
+                view->page_colour = colour;
+            g_free(css);
+        }
+        g_object_unref(value);
+    }
+    if (error)
+        g_error_free(error);
+    poke();
+}
+
+static void read_page_colour(MWView *view)
+{
+    if (view->colouring)
+        g_cancellable_cancel(view->colouring); // a new page's is wanted, not the last one's
+    g_clear_object(&view->colouring);
+    view->colouring = g_cancellable_new();
+    webkit_web_view_evaluate_javascript(view->web, page_colour_script, -1, "mayfair", NULL,
+                                        view->colouring, colour_read, view);
+}
+
 static void started(WebKitWebView *web, WebKitLoadEvent event, MWView *view)
 {
     (void) web;
     if (event == WEBKIT_LOAD_STARTED) {
         g_clear_pointer(&view->error, g_free);
         view->certificate_errors = 0;
-    }
+    } else if (event == WEBKIT_LOAD_COMMITTED || event == WEBKIT_LOAD_FINISHED)
+        read_page_colour(view); // as soon as there's a page, and again once its styles are all in
 }
 
 static gboolean failed(WebKitWebView *web, WebKitLoadEvent event, const char *uri, GError *error, MWView *view)
@@ -2041,6 +2124,10 @@ void mw_destroy(MWView *view)
     }
     g_clear_object(&view->snapshot);
 #endif
+    if (view->colouring) {
+        g_cancellable_cancel(view->colouring);
+        g_clear_object(&view->colouring);
+    }
     g_clear_object(&view->bad_certificate);
     g_free(view->bad_uri);
     g_free(view->error);
@@ -2113,7 +2200,8 @@ MWState mw_state(MWView *view)
         view->snapshot_serial,
         view->close_requested,
         view->fullscreen,
-        view->certificate_errors
+        view->certificate_errors,
+        view->page_colour
     };
 }
 

@@ -373,5 +373,30 @@ void dynamicSidebar()
         resizeTo(d, 1000, 400);
         waitAway();
         d.ui({ d.check(!split.collapsed && !side.visible && split.sidebarHidden, "still hidden with room again"); });
+
+        // Sliding over the page: it keeps its width while the sidebar comes out over it, takes the
+        // narrower one once it's out, and the whole width again as soon as it starts to go
+        d.ui({
+            split.setSlidesOverContent(true);
+            split.showSidebar();
+        });
+        Thread.sleep(60.msecs);
+        d.ui({
+            d.check(side.visible && page.boundsInScene.minX <= split.boundsInScene.minX + 0.5f,
+                    format!"sliding over the page, it keeps the whole width as the sidebar comes: %s"(page.boundsInScene));
+        });
+        waitAway();
+        d.ui({
+            d.check(page.boundsInScene.minX >= side.boundsInScene.maxX - 0.5f,
+                    format!"and is beside it once it's out: %s, %s"(page.boundsInScene, side.boundsInScene));
+            split.hideSidebar();
+        });
+        Thread.sleep(60.msecs);
+        d.ui({
+            d.check(page.boundsInScene.minX <= split.boundsInScene.minX + 0.5f,
+                    format!"the whole width again as soon as it goes: %s"(page.boundsInScene));
+        });
+        waitAway();
+        d.ui({ d.check(!side.visible && split.sidebarHidden, "and it's gone"); });
     });
 }

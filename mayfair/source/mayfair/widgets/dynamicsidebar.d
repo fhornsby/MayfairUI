@@ -95,6 +95,15 @@ public:
     /// it's collapsed, it's away anyway, until it's brought out over the page.
     mixin(declareProperty!(bool, "sidebarHidden", "false", q{ hiddenChanged(); }));
 
+    /*
+        Whether the sidebar slides over the page as it comes and goes beside it, rather than the
+        page's edge sliding with it: the page takes its new width once, as the slide starts when it
+        gets wider and as it ends when it gets narrower, under the sidebar either way. For a page
+        that's costly to lay out again, a web page say, which would otherwise be laid out every
+        frame of the slide and lag behind it.
+    */
+    mixin(declareProperty!(bool, "slidesOverContent", "false", q{ childLayoutChanged(); }));
+
     /// Whether the sidebar's in sight: beside the page, or out over it while it's collapsed.
     mixin(declareReadOnlyProperty!(bool, "sidebarOut", "true"));
 
@@ -223,10 +232,10 @@ protected:
         const shadow = Theme.sidebar_shadow_width;
         if (!_positioned)
         {
-            _docked = _out = collapse || _sidebarHidden ? 0 : 1;
+            _docked = _out = _contentDocked = collapse || _sidebarHidden ? 0 : 1;
             _positioned = true;
         }
-        const inset = sw * _docked;
+        const inset = sw * (_slidesOverContent ? _contentDocked : _docked);
         const x = -(sw + shadow) * (1 - _out);
         if (_content)
             layoutCell(_content, inset, 0, width > inset ? width - inset : 0, height);
@@ -281,6 +290,7 @@ private:
     ToggleButton _toggle;
     Transition _slide;
     float _out, _docked; // visible fraction, and fraction of sidebar width reserved beside the page
+    float _contentDocked; // the fraction the page is narrowed by, with slidesOverContent: 0 or 1
     bool _positioned;
     float _sidebarWidth = 0;    // as last measured while it showed
     bool _sidebarShown;         // out over the page, while collapsed
@@ -367,8 +377,14 @@ private:
         }
         const fromOut = _out, fromDock = _docked;
         const toOut = sidebarShown ? 1f : 0f, toDock = _collapsed || _sidebarHidden ? 0f : 1f;
+        // Over the page, it's as wide as it'll be from the start if that's wider, under the
+        // sidebar on its way out; if narrower, not until the end, the sidebar covering it till then
+        const pageNarrows = toDock > _contentDocked;
+        if (!pageNarrows)
+            _contentDocked = toDock;
         if (fromOut == toOut && fromDock == toDock)
         {
+            _contentDocked = toDock;
             if (_sidebar) _sidebar.setVisible(sidebarShown);
             childLayoutChanged();
             return;
@@ -380,6 +396,11 @@ private:
         }).interpolator(Interpolator.easeBoth);
         _slide.onFinished({
             if (_sidebar && !sidebarShown) _sidebar.setVisible(false);
+            if (pageNarrows)
+            {
+                _contentDocked = toDock;
+                childLayoutChanged();
+            }
         });
         _slide.play();
     }
