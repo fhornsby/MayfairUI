@@ -1217,11 +1217,12 @@
     font-weight: bold;
 }
 
-.title-bar .start, .title-bar .end {
+.title-bar .fixed-start, .title-bar .start, .title-bar .end {
     gap: 6;
 }
 
-.title-bar:backdrop .title, .title-bar:backdrop .start, .title-bar:backdrop .end {
+.title-bar:backdrop .title, .title-bar:backdrop .fixed-start, .title-bar:backdrop .start,
+.title-bar:backdrop .end {
     opacity: 0.6;
 }
 

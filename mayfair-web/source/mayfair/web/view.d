@@ -80,6 +80,16 @@ public:
     /// The page's icon, its favicon, as WebKit found it; null while it has none, and always with
     /// WebKit older than 2.54. Its pixels are its own size, about 32 across where the site has one.
     mixin(declareReadOnlyProperty!(Image, "icon", "null"));
+    /// A picture of what the page showed when takeSnapshot() last asked; null until there's one,
+    /// and always with WebKit older than 2.54. Its pixels are at most as wide as was asked.
+    mixin(declareReadOnlyProperty!(Image, "snapshot", "null"));
+    /*
+        Whether the page goes on once the view's out of the window -- loading, its title and
+        location changing, as a browser's tabs behind the one showing do -- rather than waiting
+        until it's back. Loading such a view starts it there and then, once any view has been
+        shown in a window, at the size the last one was. It's only let go by close().
+    */
+    mixin(declareProperty!(bool, "runsHidden", "false"));
     /// The page's zoom, text and pictures alike: 1 is 100%.
     mixin(declareProperty!(double, "zoom", "1", q{ if (_browser) mw_zoom(_browser, _zoom); }));
 
@@ -144,6 +154,17 @@ public:
         queue(Navigation.html, html, baseUrl);
     }
 
+    /*
+        Asks WebKit for a picture of what the page shows, shrunk to at most maxWidth pixels across;
+        snapshot has it once it's taken. Before the view's started, there's nothing to take.
+    */
+    final void takeSnapshot(uint maxWidth = 480)
+    {
+        _snapshotWidth = max(1, maxWidth);
+        if (_browser)
+            mw_snapshot(_browser);
+    }
+
     final void goBack() { if (_browser) mw_back(_browser); }
     final void goForward() { if (_browser) mw_forward(_browser); }
     final void reload() { if (_browser) mw_reload(_browser); }
@@ -195,16 +216,20 @@ protected:
 
     override void unmounted()
     {
+        const goesOn = _runsHidden && _browser;
         if (_browser)
         {
             mw_activity(_browser, false, false);
             letGoOfFrames();
-            if (webLoop)
+            if (webLoop && !goesOn)
                 webLoop.unwatch(this);
         }
-        _watching = _active = _overPage = false;
+        // Going on, it's still watched, and WebKit keeps the size it had
+        _watching = goesOn;
+        _active = _overPage = false;
         _width = _height = 0;
-        _sentWidth = _sentHeight = 0;
+        if (!goesOn)
+            _sentWidth = _sentHeight = 0;
         // The holder goes with the widget's paints, and the picture in it with the holder
         _holder = _picture = _clip = null;
         forgetPictures();
@@ -240,15 +265,8 @@ protected:
                 _setLoadError("Could not initialize WPE WebKit's platform");
                 return;
             }
-            _browser = mw_create(_ephemeral);
-            if (!_browser)
-            {
-                _setLoadError("Could not create a WPE WebKit view");
+            if (!begin())
                 return;
-            }
-            if (_zoom != 1)
-                mw_zoom(_browser, _zoom);
-            _iconSerial = 0; // a new view's count starts again
         }
         if (!_browser)
             return;
@@ -262,6 +280,16 @@ protected:
         if (_width && _height && (_width != _sentWidth || _height != _sentHeight || _scale != _sentScale))
         {
             mw_viewport(_browser, _width, _height, _scale);
+            webLoop.lastWidth = _width;
+            webLoop.lastHeight = _height;
+            webLoop.lastScale = _scale;
+            if (waitingToStart.length)
+            {
+                auto waiting = waitingToStart;
+                waitingToStart = null;
+                foreach (view; waiting)
+                    view.startHidden();
+            }
             _sentWidth = _width;
             _sentHeight = _height;
             _sentScale = _scale;
@@ -423,7 +451,7 @@ private:
     ulong _serial;
     float _left = 0, _top = 0, _innerWidth = 0, _innerHeight = 0;
     float _scale = 1, _sentScale = 1, _shownScale = 1;
-    uint _iconSerial;
+    uint _iconSerial, _snapshotSerial, _snapshotWidth = 480;
     uint _width, _height, _sentWidth, _sentHeight, _shownWidth, _shownHeight;
 
     // A frame handed over and not yet said to be on the screen: see WebLoop
@@ -453,9 +481,49 @@ private:
         _pending = kind;
         _content = content;
         _baseUrl = baseUrl;
+        if (!_browser && !_holder && _runsHidden)
+        {
+            // Out of the window: started now if a view in one has started WebKit, or once one has
+            if (webLoop && webLoop.lastWidth)
+                startHidden();
+            else
+                waitingToStart ~= this;
+        }
         if (_browser)
             navigate();
         requestUpdate();
+    }
+
+    // Views out of a window with somewhere to go, waiting for a view in one to start WebKit
+    static WebView[] waitingToStart;
+
+    /// Starts a view that's out of the window, at the size the last view in one was.
+    void startHidden()
+    {
+        if (_browser || _holder || _closed || !begin())
+            return;
+        mw_viewport(_browser, webLoop.lastWidth, webLoop.lastHeight, webLoop.lastScale);
+        _sentWidth = webLoop.lastWidth;
+        _sentHeight = webLoop.lastHeight;
+        _sentScale = webLoop.lastScale;
+        webLoop.watch(this);
+        _watching = true;
+        navigate();
+    }
+
+    /// Makes WebKit's view, once the platform's started.
+    bool begin()
+    {
+        _browser = mw_create(_ephemeral);
+        if (!_browser)
+        {
+            _setLoadError("Could not create a WPE WebKit view");
+            return false;
+        }
+        if (_zoom != 1)
+            mw_zoom(_browser, _zoom);
+        _iconSerial = _snapshotSerial = 0; // a new view's counts start again
+        return true;
     }
 
     void navigate()
@@ -817,8 +885,17 @@ private:
             || _loadError != fromStringz(state.error) || _loading != state.loading
             || _progress != state.progress || _canGoBack != state.can_go_back
             || _canGoForward != state.can_go_forward || _cursorName != fromStringz(state.cursor)
-            || _findMatches != state.find_matches || _iconSerial != state.icon_serial)
-            requestUpdate();
+            || _findMatches != state.find_matches || _iconSerial != state.icon_serial
+            || _snapshotSerial != state.snapshot_serial)
+        {
+            // Out of the window, nothing would update it: what's changed is said now
+            if (_holder)
+                requestUpdate();
+            else
+                refreshState();
+        }
+        if (_closed)
+            return;
         // The links the page asked to open in a new window: the app's, after this pump
         bool background;
         while (auto uri = mw_take_new_window(_browser, &background))
@@ -859,32 +936,61 @@ private:
         if (!_closed && _iconSerial != state.icon_serial)
         {
             _iconSerial = state.icon_serial;
-            _setIcon(iconImage(mw_icon(_browser)));
+            _setIcon(webImage(mw_icon(_browser)));
+        }
+        if (!_closed && _snapshotSerial != state.snapshot_serial)
+        {
+            _snapshotSerial = state.snapshot_serial;
+            _setSnapshot(webImage(mw_snapshot_image(_browser), _snapshotWidth));
         }
     }
 
-    // WebKit's premultiplied BGRA, as an image of straight RGBA
-    static Image iconImage(MWIcon icon)
+    /*
+        WebKit's premultiplied BGRA, as an image of straight RGBA, at most maxWidth pixels across:
+        each pixel of a smaller one is the average of the box of them it covers.
+    */
+    static Image webImage(MWIcon image, uint maxWidth = uint.max)
     {
-        if (!icon.pixels || !icon.width || !icon.height || icon.stride < icon.width * 4)
+        if (!image.pixels || !image.width || !image.height || image.stride < image.width * 4)
             return null;
-        auto rgba = new ubyte[icon.width * icon.height * 4];
-        foreach (y; 0 .. icon.height)
+        const w = min(image.width, max(1, maxWidth));
+        const h = max(1, cast(uint) (cast(ulong) image.height * w / image.width));
+        auto rgba = new ubyte[w * h * 4];
+        foreach (y; 0 .. h)
         {
-            const row = cast(const(ubyte)*) icon.pixels + y * icon.stride;
-            foreach (x; 0 .. icon.width)
+            const y0 = cast(uint) (cast(ulong) y * image.height / h);
+            const y1 = max(y0 + 1, cast(uint) (cast(ulong) (y + 1) * image.height / h));
+            foreach (x; 0 .. w)
             {
-                const p = row + x * 4;
-                auto q = rgba.ptr + (y * icon.width + x) * 4;
-                const a = p[3];
-                ubyte unmultiply(ubyte c) { return a ? cast(ubyte) min(255, (c * 255 + a / 2) / a) : 0; }
-                q[0] = unmultiply(p[2]);
-                q[1] = unmultiply(p[1]);
-                q[2] = unmultiply(p[0]);
-                q[3] = a;
+                const x0 = cast(uint) (cast(ulong) x * image.width / w);
+                const x1 = max(x0 + 1, cast(uint) (cast(ulong) (x + 1) * image.width / w));
+                uint b, g, r, a;
+                foreach (sy; y0 .. y1)
+                {
+                    const row = cast(const(ubyte)*) image.pixels + cast(size_t) sy * image.stride;
+                    foreach (sx; x0 .. x1)
+                    {
+                        const p = row + sx * 4;
+                        b += p[0];
+                        g += p[1];
+                        r += p[2];
+                        a += p[3];
+                    }
+                }
+                const n = (y1 - y0) * (x1 - x0);
+                const alpha = (a + n / 2) / n;
+                ubyte unmultiply(uint c)
+                {
+                    return alpha ? cast(ubyte) min(255, ((c + n / 2) / n * 255 + alpha / 2) / alpha) : 0;
+                }
+                auto q = rgba.ptr + (y * w + x) * 4;
+                q[0] = unmultiply(r);
+                q[1] = unmultiply(g);
+                q[2] = unmultiply(b);
+                q[3] = cast(ubyte) alpha;
             }
         }
-        return Image.fromPixels(icon.width, icon.height, rgba);
+        return Image.fromPixels(w, h, rgba);
     }
 }
 
@@ -964,6 +1070,9 @@ private final class WebLoop : Animation
     WGPUDevice device;
     WGPUQueue queue;
     ulong generation;
+    // The size the last view in a window was given: one started out of a window gets it
+    uint lastWidth, lastHeight;
+    float lastScale = 1;
     int screenWidth, screenHeight, screenRefresh;
     float screenScale = 0;
 

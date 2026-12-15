@@ -50,8 +50,10 @@ import mayfair.widgets.widget;
             background-colour: var(--sidebar), var(--page);
             sidebar-layers: 1;
             backdrop-blur: true;
-        } Its parts are `.start`, `.end` and `.title`, and the window buttons are
-    `.window-button`s, each `.minimise`, `.maximise` or `.close` too.
+        }
+
+    Its parts are `.fixed-start` (see addFixedStart), `.start`, `.end` and `.title`, and the
+    window buttons are `.window-button`s, each `.minimise`, `.maximise` or `.close` too.
 */
 class TitleBar : CustomLayout
 {
@@ -59,6 +61,9 @@ public:
     this(string title = null)
     {
         styleClass.add("title-bar");
+        _fixedStart = new Row();
+        _fixedStart.styleClass.add("fixed-start");
+        _fixedStart.setAlignment(Pos.centreLeft);
         _start = new Row();
         _start.styleClass.add("start");
         _start.setAlignment(Pos.centreLeft);
@@ -69,6 +74,7 @@ public:
         _titleLabel.styleClass.add("title");
         _centre = new Centre();
         _centre.add(_titleLabel);
+        adopt(_fixedStart);
         adopt(_start);
         adopt(_centre);
         adopt(_end);
@@ -164,6 +170,17 @@ public:
         return this;
     }
 
+    /*
+        Adds `w` at the very start, after what's there, where it stays as the sidebar's hidden and
+        shown, even with startAfterSidebar: the sidebar's own button, say, so the pointer's still
+        on it to click it again. What addStart() puts there comes after it.
+    */
+    final TitleBar addFixedStart(Widget w)
+    {
+        _fixedStart.add(w);
+        return this;
+    }
+
     /// Adds `w` at the end, before the window buttons that go there.
     final TitleBar addEnd(Widget w)
     {
@@ -229,13 +246,15 @@ protected:
 
     override void measureContent(float width, float height, out float w, out float h) nothrow @nogc
     {
-        float sw, sh, cw, ch, ew, eh;
+        float fw, fh, sw, sh, cw, ch, ew, eh;
+        measureCell(_fixedStart, float.nan, fw, fh);
         measureCell(_start, float.nan, sw, sh);
         measureCell(_centre, float.nan, cw, ch);
         measureCell(_end, float.nan, ew, eh);
-        w = sw + cw + ew + 2 * gap;
+        w = fixedRoom(fw) + sw + cw + ew + 2 * gap;
         h = sh > ch ? sh : ch;
         if (eh > h) h = eh;
+        if (fh > h) h = fh;
     }
 
     /*
@@ -253,19 +272,23 @@ protected:
 
     override void arrange(float width, float height) nothrow @nogc
     {
-        float sw, sh, cw, ch, ew, eh;
+        float fw, fh, sw, sh, cw, ch, ew, eh;
+        measureCell(_fixedStart, float.nan, fw, fh);
         measureCell(_start, float.nan, sw, sh);
         measureCell(_end, float.nan, ew, eh);
         // After the sidebar, if it says so, as far in from its edge as it otherwise is from the
         // window's: the bar's left padding. (Right on the edge, the first button touched it.)
+        // Never over what stays at the very start.
         const padLeft = YGNodeLayoutGetPadding(node, YGEdgeLeft);
-        float offset = _startAfterSidebar && sidebarEdge > 0 ? sidebarEdge : 0;
+        const fixed = fixedRoom(fw);
+        float offset = _startAfterSidebar && sidebarEdge > fixed ? sidebarEdge : fixed;
         _leastWidthBeside = sw + ew + 2 * gap + minCellWidth(_centre)
                           + padLeft + YGNodeLayoutGetPadding(node, YGEdgeRight);
         // A sidebar that can't be tucked away is always beside it, and the window can't go narrower
         auto dynamic = _sidebar ? cast(DynamicSidebar) _sidebar.parent : null;
-        _leastWidth = _leastWidthBeside + (dynamic ? 0 : offset);
+        _leastWidth = _leastWidthBeside + (dynamic ? fixed : offset);
         measureCell(_centre, float.nan, cw, ch);
+        layoutCell(_fixedStart, 0, 0, fw, height);
         layoutCell(_start, offset, 0, sw, height);
         sw += offset;
         layoutCell(_end, width - ew, 0, ew, height);
@@ -363,7 +386,7 @@ package(mayfair):
 
 private:
     enum gap = 12; // points kept between the title and either end
-    Row _start, _end;
+    Row _fixedStart, _start, _end;
     Stack _centre;
     float _leastWidth = 0, _leastWidthBeside = 0;
     Label _titleLabel;
@@ -372,6 +395,15 @@ private:
     bool _startButtonsFirst;
     bool _movePending;     // the primary button went down on the bar, and a drag would move the window
     float _pressX, _pressY; // where, in the window
+
+    // The room what stays at the start takes, with the start's own gap after it: none if it's empty
+    float fixedRoom(float width) const nothrow @nogc
+    {
+        if (width <= 0)
+            return 0;
+        const between = _start.spacing;
+        return width + (between > 0 ? between : 0);
+    }
 
     void showTitleWidget()
     {

@@ -67,8 +67,10 @@ struct MWView {
 
 #ifdef MW_PAGE_ICONS
     WebKitImage *icon;  // the page icon mw_icon() gives
+    WebKitImage *snapshot; // the picture of the page mw_snapshot_image() gives
+    GCancellable *snapshotting; // while one's being taken
 #endif
-    unsigned icon_serial;
+    unsigned icon_serial, snapshot_serial;
 };
 
 typedef struct {
@@ -1033,23 +1035,80 @@ static void page_icons_changed(WebKitWebView *web, GParamSpec *pspec, MWView *vi
 }
 #endif
 
-MWIcon mw_icon(MWView *view)
-{
 #ifdef MW_PAGE_ICONS
-    if (view->icon) {
-        GBytes *bytes = webkit_image_as_bytes(view->icon);
-        const unsigned width = (unsigned) webkit_image_get_width(view->icon);
-        const unsigned height = (unsigned) webkit_image_get_height(view->icon);
-        const unsigned stride = webkit_image_get_stride(view->icon);
+static MWIcon image_pixels(WebKitImage *image)
+{
+    if (image) {
+        GBytes *bytes = webkit_image_as_bytes(image);
+        const unsigned width = (unsigned) webkit_image_get_width(image);
+        const unsigned height = (unsigned) webkit_image_get_height(image);
+        const unsigned stride = webkit_image_get_stride(image);
         gsize size = 0;
         const void *pixels = bytes ? g_bytes_get_data(bytes, &size) : NULL;
         if (pixels && size >= (gsize) stride * height)
             return (MWIcon) { pixels, width, height, stride };
     }
+    return (MWIcon) { NULL, 0, 0, 0 };
+}
+#endif
+
+MWIcon mw_icon(MWView *view)
+{
+#ifdef MW_PAGE_ICONS
+    return image_pixels(view->icon);
+#else
+    (void) view;
+    return (MWIcon) { NULL, 0, 0, 0 };
+#endif
+}
+
+/* ---- Snapshots ------------------------------------------------------------------------------- */
+
+#ifdef MW_PAGE_ICONS
+// Called whether the picture was taken or not. Cancelled means the view's gone: it isn't touched
+static void snapshot_taken(GObject *source, GAsyncResult *result, gpointer data)
+{
+    GError *error = NULL;
+    WebKitImage *image = webkit_web_view_get_snapshot_finish(WEBKIT_WEB_VIEW(source), result, &error);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_error_free(error);
+        g_clear_object(&image);
+        return;
+    }
+    g_clear_error(&error);
+    MWView *view = data;
+    g_clear_object(&view->snapshotting);
+    if (image) {
+        g_clear_object(&view->snapshot);
+        view->snapshot = image;
+        ++view->snapshot_serial;
+    }
+    poke();
+}
+#endif
+
+void mw_snapshot(MWView *view)
+{
+#ifdef MW_PAGE_ICONS
+    if (view->snapshotting)
+        return;
+    view->snapshotting = g_cancellable_new();
+    webkit_web_view_get_snapshot(view->web, WEBKIT_SNAPSHOT_REGION_VISIBLE, WEBKIT_SNAPSHOT_OPTIONS_NONE,
+                                 view->snapshotting, snapshot_taken, view);
+    poke();
 #else
     (void) view;
 #endif
+}
+
+MWIcon mw_snapshot_image(MWView *view)
+{
+#ifdef MW_PAGE_ICONS
+    return image_pixels(view->snapshot);
+#else
+    (void) view;
     return (MWIcon) { NULL, 0, 0, 0 };
+#endif
 }
 
 /* ---- Views, continued ------------------------------------------------------------------------ */
@@ -1169,6 +1228,11 @@ void mw_destroy(MWView *view)
     g_free(view->find_text);
 #ifdef MW_PAGE_ICONS
     g_clear_object(&view->icon);
+    if (view->snapshotting) {
+        g_cancellable_cancel(view->snapshotting);
+        g_clear_object(&view->snapshotting);
+    }
+    g_clear_object(&view->snapshot);
 #endif
     g_free(view->error);
     g_free(view->cursor);
@@ -1235,7 +1299,8 @@ MWState mw_state(MWView *view)
         webkit_web_view_can_go_back(web),
         webkit_web_view_can_go_forward(web),
         view->find_matches,
-        view->icon_serial
+        view->icon_serial,
+        view->snapshot_serial
     };
 }
 

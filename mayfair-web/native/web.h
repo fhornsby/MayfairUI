@@ -35,6 +35,7 @@ typedef struct {
     bool loading, can_go_back, can_go_forward;
     int find_matches; // of the text mw_find() looks for: -1 while it isn't, 0 if there are none
     unsigned icon_serial; // changes whenever mw_icon() would give another picture
+    unsigned snapshot_serial; // changes whenever mw_snapshot_image() would
 } MWState;
 
 /*
@@ -144,6 +145,14 @@ void mw_frame_done(MWView *, uint64_t ticket);
 
 MWState mw_state(MWView *);
 MWIcon mw_icon(MWView *);
+/*
+    Asks WebKit for a picture of what the page shows, as it would be on the screen; once it's taken,
+    MWState.snapshot_serial changes and mw_snapshot_image() gives it, in the same form as mw_icon()'s
+    picture, good until the serial changes again or the view goes. One at a time: asking while one's
+    being taken does nothing. With WebKit older than 2.54 there's never one.
+*/
+void mw_snapshot(MWView *);
+MWIcon mw_snapshot_image(MWView *);
 void mw_load(MWView *, const char *uri);
 void mw_load_html(MWView *, const char *html, const char *base_uri);
 void mw_back(MWView *);

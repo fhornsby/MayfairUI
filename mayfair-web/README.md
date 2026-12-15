@@ -45,6 +45,12 @@ for example in a private window.
   is the match count, or -1 when nothing is searched. `find(null)` clears the search.
 - `icon` is the page's favicon as an `Image`, about 32 pixels across where the site has one, or
   null. It needs WebKit 2.54 or newer; with an older WebKit it's always null.
+- `takeSnapshot(maxWidth)` asks WebKit for a picture of what the page shows, and `snapshot` has
+  it, as an `Image` at most `maxWidth` pixels across, once it's taken. It needs WebKit 2.54 too.
+- `setRunsHidden(true)` keeps a page going while the view is out of the window: a browser's tabs
+  behind the one showing keep loading, and their titles and icons update. Such a view also starts
+  as soon as it's given somewhere to go, once any view in a window has started WebKit. It's only
+  released by `close()`.
 - `onNewWindow((url, background) { ... })` is called for links that ask for a new window: a
   `target="_blank"` link, `window.open`, a middle click, or Ctrl+click (`background` is true for
   the last two). The page itself doesn't navigate, so the app decides where the link opens.

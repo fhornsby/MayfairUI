@@ -870,7 +870,15 @@ public:
                 {
                     tvg_shape_reset(_childClip);
                     const inside = insidePadding(Rect(x, y, w, h));
-                    tvg_shape_append_rect(_childClip, inside.x, inside.y, inside.w, inside.h, 0, 0, true);
+                    // Rounded as the background's first layer is, less the padding, if it's asked
+                    float r = 0;
+                    if (_roundedClip && _background.fills.length)
+                    {
+                        const pad = inside.x - x < inside.y - y ? inside.x - x : inside.y - y;
+                        r = _background.fills[0].radii.topLeft - pad;
+                        if (r < 0) r = 0;
+                    }
+                    tvg_shape_append_rect(_childClip, inside.x, inside.y, inside.w, inside.h, r, r, true);
                 }
             }
             drawn = Rect(x, y, w, h);
@@ -1093,10 +1101,13 @@ protected:
         paints added after it are drawn over the children.
 
         The children are drawn where the layout puts them, less whatever scrollChildren() says,
-        which moves the whole layer at once: scrolling doesn't redraw them.
+        which moves the whole layer at once: scrolling doesn't redraw them. `rounded` rounds the
+        clip's corners as the background's are, its first layer's top left radius: a picture in a
+        card with round corners has them too.
     */
-    final void clipChildren() nothrow
+    final void clipChildren(bool rounded = false) nothrow
     {
+        _roundedClip = rounded;
         auto clip = tvg_scene_new(); // holds the clip, so the one inside can move and it stays put
         _childClipHolder = clip;
         _childClip = tvg_shape_new();
@@ -1650,6 +1661,7 @@ private:
     Rect painted;      // the same, where it's seen in the window: less any scrolling
     Tvg_Paint layer;   // what its shapes are in: see mount()
     Tvg_Paint _childLayer, _childClip; // from clipChildren()
+    bool _roundedClip;                 // see clipChildren
     Tvg_Paint _childClipHolder;        // the scene the clip's on, which isn't this widget's to fade or scale
     StyleClassList _styleClass;
     Tvg_Paint[] regionPaints;          // background fills then border strokes, drawn before `shape`
