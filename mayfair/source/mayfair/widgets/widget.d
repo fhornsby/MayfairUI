@@ -1204,6 +1204,13 @@ protected:
     float textInputCaret() nothrow @nogc { return 0; }
 
     /*
+        Where the text being typed is, in points from the widget's top left, for the input method
+        to put its candidate window by: the whole widget unless it says otherwise, as a web page
+        does, whose text field is somewhere in it. Return false to keep the whole widget.
+    */
+    bool textInputBox(out float x, out float y, out float w, out float h) nothrow @nogc { return false; }
+
+    /*
         A key nothing with focus wanted, offered to every enabled widget in the tree until one
         consumes it: FLTK's FL_SHORTCUT. It's for keys that mean something wherever focus is, like
         Enter for a default button.
@@ -1264,10 +1271,21 @@ package(mayfair):
     /// painted, and the caret within it, in points.
     final void textInputArea(out float x, out float y, out float w, out float h, out float caret) nothrow @nogc
     {
-        x = painted.x;
-        y = painted.y;
-        w = painted.w;
-        h = painted.h;
+        float bx, by, bw, bh;
+        if (textInputBox(bx, by, bw, bh))
+        {
+            x = painted.x + bx;
+            y = painted.y + by;
+            w = bw;
+            h = bh;
+        }
+        else
+        {
+            x = painted.x;
+            y = painted.y;
+            w = painted.w;
+            h = painted.h;
+        }
         caret = textInputCaret();
     }
 

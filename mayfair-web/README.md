@@ -88,6 +88,14 @@ shorthand:
 the page stops waiting for (a `<select>` it closes, a notification it takes back) calls
 `onWithdrawn`.
 
+### Typing
+
+While something in the page takes text, the view takes text input, so the desktop's input method
+works in it. A key that types reaches the page with the text the desktop typed, in any layout or
+script, and still as a keydown. Text typed without a key, such as an input method's word or an
+emoji, is inserted as an input method's, and what an input method is composing is shown in the page,
+underlined, until it's committed. The candidate window goes by the caret.
+
 ### The clipboard
 
 What a page copies goes on the desktop's clipboard, in every format it's in. What another app

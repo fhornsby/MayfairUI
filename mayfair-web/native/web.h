@@ -416,6 +416,26 @@ void mw_download_cancel(uint64_t id);
 void mw_download_forget(uint64_t id);
 
 bool mw_key(MWView *, uint32_t key, bool pressed, unsigned mods);
+
+/*
+    Typed text, for pages to take as an input method's: so that text in any script, emoji, and
+    words an input method commits whole all reach the page as the desktop typed them.
+
+    mw_key_text() is a key press and the text it typed, together: the page has a keydown with that
+    text, as for a key typed in its own keymap. mw_commit() is text typed without a key -- an input
+    method's word, an emoji chosen -- and mw_preedit() what an input method's composing, shown
+    underlined in the page until it's committed or abandoned (empty).
+*/
+bool mw_key_text(MWView *, uint32_t key, unsigned mods, const char *text);
+void mw_commit(MWView *, const char *text);
+/// cursor: where the input method's cursor is in `text`, in characters.
+void mw_preedit(MWView *, const char *text, unsigned cursor);
+
+typedef struct {
+    bool on;              // something in the page that takes text has focus
+    int x, y, width, height; // the caret, in logical pixels from the page's top left; 0 by 0 if unknown
+} MWTextInput;
+MWTextInput mw_text_input(MWView *);
 /// x and y are in logical pixels from the page's top left.
 void mw_mouse(MWView *, enum MWMouseEvent, enum MWButton, float x, float y, unsigned mods);
 void mw_scroll(MWView *, enum MWScroll, float x, float y, float dx, float dy, unsigned mods);

@@ -88,6 +88,13 @@ struct MWView {
     bool unfiltered;        // its page is on a site content blocking makes an exception of
     bool watching_logins;   // the password script's in its pages
     GCancellable *keyring;  // what it's asked of the keyring: cancelled when it goes
+
+    // Typing (see MayfairInputMethodContext)
+    const char *key_text;   // the text the key being sent typed, while mw_key_text() sends it
+    bool text_input;        // focus is in something that takes text
+    char *preedit;          // what an input method's composing, NULL if nothing
+    unsigned preedit_cursor;
+    int caret_x, caret_y, caret_width, caret_height;
 };
 
 typedef struct {
@@ -288,6 +295,7 @@ G_DECLARE_FINAL_TYPE(MayfairView, mayfair_view, MAYFAIR, VIEW, WPEView)
 struct _MayfairView {
     WPEView parent;
     MWView *owner;
+    GWeakRef input_method; // its MayfairInputMethodContext, once WebKit's made it
 };
 G_DEFINE_FINAL_TYPE(MayfairView, mayfair_view, WPE_TYPE_VIEW)
 
@@ -352,15 +360,24 @@ static gboolean view_can_be_mapped(WPEView *wpe)
     return TRUE;
 }
 
+static void view_finalize(GObject *object);
+
 static void mayfair_view_class_init(MayfairViewClass *klass)
 {
     WPEViewClass *view_class = WPE_VIEW_CLASS(klass);
     view_class->render_buffer = view_render_buffer;
     view_class->set_cursor_from_name = view_set_cursor_from_name;
     view_class->can_be_mapped = view_can_be_mapped;
+    G_OBJECT_CLASS(klass)->finalize = view_finalize;
 }
 
-static void mayfair_view_init(MayfairView *view) { (void) view; }
+static void mayfair_view_init(MayfairView *view) { g_weak_ref_init(&view->input_method, NULL); }
+
+static void view_finalize(GObject *object)
+{
+    g_weak_ref_clear(&MAYFAIR_VIEW(object)->input_method);
+    G_OBJECT_CLASS(mayfair_view_parent_class)->finalize(object);
+}
 
 /*
     The screen, for requestAnimationFrame's pace: a sync observer ticking at the display's refresh
@@ -685,6 +702,117 @@ static WPEScreen *display_get_screen(WPEDisplay *display, guint index)
     return index == 0 ? MAYFAIR_DISPLAY(display)->screen : NULL;
 }
 
+/*
+    Input methods. WebKit asks the display for a context for each view, for its text to come
+    through: what Mayfair's window was typed, as SDL's text input -- the desktop's input method's,
+    for every script, and emoji -- not WebKit's own reading of the keys, which is the US keymap's
+    letters at best. A key with text is "filtered" with its text committed there and then, which
+    WebKit takes as that key typing that text, so the page still has its keydown; text with no key
+    is committed outside a key, which WebKit takes as an input method's; and composing text is the
+    preedit, which WebKit shows in the page, underlined.
+*/
+#define MAYFAIR_TYPE_INPUT_METHOD_CONTEXT (mayfair_input_method_context_get_type())
+G_DECLARE_FINAL_TYPE(MayfairInputMethodContext, mayfair_input_method_context, MAYFAIR, INPUT_METHOD_CONTEXT,
+                     WPEInputMethodContext)
+struct _MayfairInputMethodContext {
+    WPEInputMethodContext parent;
+};
+G_DEFINE_FINAL_TYPE(MayfairInputMethodContext, mayfair_input_method_context, WPE_TYPE_INPUT_METHOD_CONTEXT)
+
+static MWView *context_view(WPEInputMethodContext *context)
+{
+    WPEView *wpe = wpe_input_method_context_get_view(context);
+    return wpe && MAYFAIR_IS_VIEW(wpe) ? MAYFAIR_VIEW(wpe)->owner : NULL;
+}
+
+static void im_get_preedit_string(WPEInputMethodContext *context, gchar **text, GList **underlines, guint *cursor)
+{
+    MWView *view = context_view(context);
+    const char *preedit = view && view->preedit ? view->preedit : "";
+    if (text)
+        *text = g_strdup(preedit);
+    if (underlines) {
+        // All of it underlined, as composing text is
+        const glong length = g_utf8_strlen(preedit, -1);
+        *underlines = length ? g_list_append(NULL, wpe_input_method_underline_new(0, (guint) length)) : NULL;
+    }
+    if (cursor)
+        *cursor = view ? view->preedit_cursor : 0;
+}
+
+static gboolean im_filter_key_event(WPEInputMethodContext *context, WPEEvent *event)
+{
+    MWView *view = context_view(context);
+    if (!view || !view->key_text || wpe_event_get_event_type(event) != WPE_EVENT_KEYBOARD_KEY_DOWN)
+        return FALSE;
+    // Taken: the key typed this, now, for WebKit to give the page with its keydown
+    g_signal_emit_by_name(context, "committed", view->key_text);
+    return TRUE;
+}
+
+static void im_focus_in(WPEInputMethodContext *context)
+{
+    MWView *view = context_view(context);
+    if (view && !view->text_input) {
+        view->text_input = true;
+        poke();
+    }
+}
+
+static void im_focus_out(WPEInputMethodContext *context)
+{
+    MWView *view = context_view(context);
+    if (view && view->text_input) {
+        view->text_input = false;
+        g_clear_pointer(&view->preedit, g_free);
+        poke();
+    }
+}
+
+static void im_set_cursor_area(WPEInputMethodContext *context, int x, int y, int width, int height)
+{
+    MWView *view = context_view(context);
+    if (!view || (view->caret_x == x && view->caret_y == y && view->caret_width == width && view->caret_height == height))
+        return;
+    view->caret_x = x;
+    view->caret_y = y;
+    view->caret_width = width;
+    view->caret_height = height;
+    poke();
+}
+
+static void im_reset(WPEInputMethodContext *context)
+{
+    MWView *view = context_view(context);
+    if (view)
+        g_clear_pointer(&view->preedit, g_free);
+}
+
+static void mayfair_input_method_context_class_init(MayfairInputMethodContextClass *klass)
+{
+    WPEInputMethodContextClass *context_class = WPE_INPUT_METHOD_CONTEXT_CLASS(klass);
+    context_class->get_preedit_string = im_get_preedit_string;
+    context_class->filter_key_event = im_filter_key_event;
+    context_class->focus_in = im_focus_in;
+    context_class->focus_out = im_focus_out;
+    context_class->set_cursor_area = im_set_cursor_area;
+    context_class->reset = im_reset;
+}
+
+static void mayfair_input_method_context_init(MayfairInputMethodContext *context)
+{
+    (void) context;
+}
+
+static WPEInputMethodContext *display_create_input_method_context(WPEDisplay *display, WPEView *wpe)
+{
+    (void) display;
+    WPEInputMethodContext *context = g_object_new(MAYFAIR_TYPE_INPUT_METHOD_CONTEXT, "view", wpe, NULL);
+    if (MAYFAIR_IS_VIEW(wpe))
+        g_weak_ref_set(&MAYFAIR_VIEW(wpe)->input_method, context);
+    return context;
+}
+
 static void display_dispose(GObject *object)
 {
     MayfairDisplay *display = MAYFAIR_DISPLAY(object);
@@ -707,6 +835,7 @@ static void mayfair_display_class_init(MayfairDisplayClass *klass)
     display_class->get_n_screens = display_get_n_screens;
     display_class->get_clipboard = display_get_clipboard;
     display_class->get_screen = display_get_screen;
+    display_class->create_input_method_context = display_create_input_method_context;
 }
 
 static void mayfair_display_init(MayfairDisplay *display) { (void) display; }
@@ -2562,6 +2691,7 @@ void mw_destroy(MWView *view)
     g_free(view->bad_uri);
     g_free(view->error);
     g_free(view->cursor);
+    g_free(view->preedit);
     if (view->watching_logins)
         watch_logins(view, false);
     live_views = g_list_remove(live_views, view);
@@ -3463,6 +3593,66 @@ bool mw_key(MWView *view, uint32_t key, bool pressed, unsigned mods)
                                       view->wpe, WPE_INPUT_SOURCE_KEYBOARD, event_time(),
                                       modifiers(view, mods), hardware_keycode(view, scan), symbol));
     return true;
+}
+
+bool mw_key_text(MWView *view, uint32_t key, unsigned mods, const char *text)
+{
+    view->key_text = text && *text ? text : NULL;
+    const bool sent = mw_key(view, key, true, mods);
+    view->key_text = NULL;
+    return sent;
+}
+
+// The view's input method context, if WebKit's made it and focus is in something that takes text
+static WPEInputMethodContext *typing_into(MWView *view)
+{
+    if (!view->text_input)
+        return NULL;
+    WPEInputMethodContext *context = g_weak_ref_get(&MAYFAIR_VIEW(view->wpe)->input_method);
+    if (context)
+        g_object_unref(context); // WebKit holds it while the view's there
+    return context;
+}
+
+void mw_preedit(MWView *view, const char *text, unsigned cursor)
+{
+    WPEInputMethodContext *context = typing_into(view);
+    if (!context)
+        return;
+    const bool was = view->preedit != NULL, is = text && *text;
+    if (!was && !is)
+        return;
+    g_free(view->preedit);
+    view->preedit = is ? g_strdup(text) : NULL;
+    view->preedit_cursor = is ? MIN(cursor, (unsigned) g_utf8_strlen(text, -1)) : 0;
+    if (!was)
+        g_signal_emit_by_name(context, "preedit-started");
+    g_signal_emit_by_name(context, "preedit-changed");
+    if (!is)
+        g_signal_emit_by_name(context, "preedit-finished");
+    poke();
+}
+
+void mw_commit(MWView *view, const char *text)
+{
+    WPEInputMethodContext *context = typing_into(view);
+    if (!context || !text || !*text)
+        return;
+    if (view->preedit) {
+        // What was composing becomes what's committed
+        g_clear_pointer(&view->preedit, g_free);
+        view->preedit_cursor = 0;
+        g_signal_emit_by_name(context, "preedit-changed");
+        g_signal_emit_by_name(context, "preedit-finished");
+    }
+    g_signal_emit_by_name(context, "committed", text);
+    poke();
+}
+
+MWTextInput mw_text_input(MWView *view)
+{
+    return (MWTextInput) { view->text_input && typing_into(view), view->caret_x, view->caret_y,
+                           view->caret_width, view->caret_height };
 }
 
 void mw_mouse(MWView *view, enum MWMouseEvent type, enum MWButton button, float x, float y, unsigned mods)

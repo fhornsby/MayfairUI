@@ -349,6 +349,7 @@ protected:
     {
         if (!_holder || _closed)
             return;
+        sendHeldKey(); // no text came for it
         if (!_browser && shouldBeActive())
         {
             if (!startPlatform())
@@ -450,17 +451,74 @@ protected:
             mw_activity(_browser, _active, focused);
     }
 
+    /*
+        Keys, and while something in the page takes text, what they type: a key that types goes to
+        WebKit with its text, the desktop's, once that's come -- after the key, in the same batch of
+        events -- so the page has the right character for any layout or script. Text with no key, an
+        input method's word or an emoji, goes as an input method's; and what one's composing, to be
+        shown in the page.
+    */
     override void handleKey(ref KeyEvent event)
     {
-        if (!_active || !_browser || event.type == KeyEventType.typed)
+        if (!_active || !_browser)
             return;
+        if (event.type == KeyEventType.typed)
+        {
+            if (!acceptsTextInput)
+                return;
+            const text = toStringz(event.character);
+            if (_heldKey)
+            {
+                mw_key_text(_browser, _heldKey, _heldMods, text);
+                _heldKey = 0;
+            }
+            else
+                mw_commit(_browser, text);
+            event.consume();
+            return;
+        }
         if (event.control && event.code == KeyCode.tab)
             return; // Mayfair traverses out of the browser with Ctrl+Tab.
+        sendHeldKey(); // a key that typed nothing
         // Ctrl+V, Shift+Insert: what the page pastes is what's on the desktop's clipboard now
         if (event.type == KeyEventType.pressed)
             syncClipboard();
-        if (mw_key(_browser, cast(uint) event.code, event.type == KeyEventType.pressed, modifiers(event)))
+        const code = cast(uint) event.code;
+        if (event.type == KeyEventType.pressed && acceptsTextInput && types(code) && !event.control && !event.alt
+            && !event.meta)
+        {
+            // Until its text comes, or this update, if none does
+            _heldKey = code;
+            _heldMods = modifiers(event);
+            requestUpdate();
             event.consume();
+            return;
+        }
+        if (mw_key(_browser, code, event.type == KeyEventType.pressed, modifiers(event)))
+            event.consume();
+    }
+
+    override void handleInputMethod(ref InputMethodEvent event)
+    {
+        if (!_browser || !acceptsTextInput)
+            return;
+        sendHeldKey();
+        import std.utf : count;
+        const length = cast(uint) count(event.composed);
+        mw_preedit(_browser, toStringz(event.composed), event.caret >= 0 ? min(cast(uint) event.caret, length) : length);
+        event.consume();
+    }
+
+    /// The caret in the page, for the input method's candidate window, once WebKit's said where.
+    override bool textInputBox(out float x, out float y, out float w, out float h) nothrow @nogc
+    {
+        if (_caretWidth <= 0 && _caretHeight <= 0)
+            return false;
+        x = _left + _caretX;
+        y = _top + _caretY;
+        w = _caretWidth > 1 ? _caretWidth : 1;
+        h = _caretHeight > 1 ? _caretHeight : 1;
+        return true;
     }
 
     override void handleMouse(ref MouseEvent event)
@@ -573,6 +631,24 @@ private:
 
     // A frame handed over and not yet said to be on the screen: see WebLoop
     bool _awaiting, _painted;
+    uint _heldKey, _heldMods; // a key that types, until its text comes
+    int _caretX, _caretY, _caretWidth, _caretHeight; // in the page, as WebKit last said
+
+    // The key held for its text, without it
+    void sendHeldKey()
+    {
+        if (!_heldKey)
+            return;
+        if (_browser)
+            mw_key(_browser, _heldKey, true, _heldMods);
+        _heldKey = 0;
+    }
+
+    // Whether a key types: a character's, not an editing key's or a modifier's
+    static bool types(uint code) nothrow @nogc
+    {
+        return code >= 0x20 && code <= 0x10ffff && code != 0x7f;
+    }
     MonoTime _handedOver;
     // Frames WebKit drew into that are shown no longer, by mw_frame_shown's ticket, waiting for the
     // GPU work that may still read them: handed back once WebLoop's generation is done
@@ -1233,6 +1309,19 @@ private:
 
     void refreshState()
     {
+        // Text input on while something in the page takes text: the input method's, then, and typed text
+        const typing = mw_text_input(_browser);
+        if (typing.on != acceptsTextInput)
+        {
+            if (!typing.on)
+                sendHeldKey();
+            setAcceptsTextInput(typing.on);
+        }
+        _caretX = typing.x;
+        _caretY = typing.y;
+        _caretWidth = typing.width;
+        _caretHeight = typing.height;
+
         const state = mw_state(_browser);
         const currentLocation = fromStringz(state.uri);
         const currentTitle = fromStringz(state.title);
