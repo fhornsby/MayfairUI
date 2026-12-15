@@ -7,7 +7,7 @@ if [ "$(uname -s)" != Linux ]; then
     exit 1
 fi
 
-if ! pkg-config --print-errors --exists 'wpe-webkit-2.0 >= 2.50' 'wpe-platform-2.0 >= 2.50' libdrm sdl3; then
+if ! pkg-config --print-errors --exists 'wpe-webkit-2.0 >= 2.50' 'wpe-platform-2.0 >= 2.50' libsoup-3.0 libdrm sdl3; then
     echo 'See mayfair-web/README.md for the development dependencies and distribution support.' >&2
     exit 1
 fi
