@@ -48,6 +48,11 @@ public:
         _label.textAlignmentProperty.bind(textAlignmentProperty);
         _label.lineSpacingProperty.bind(lineSpacingProperty);
         adopt(_label);
+        // Short of room, the text gives way, cut off, rather than what's beside it -- a graphic, a
+        // tab's close button -- which would otherwise be pushed out over the padding (Yoga's
+        // children don't shrink unless they're told to)
+        YGNodeStyleSetFlexShrink(_label.node, 1);
+        YGNodeStyleSetMinWidth(_label.node, 0);
         // Any graphic beside the text, not above it: JavaFX's default contentDisplay, LEFT
         YGNodeStyleSetFlexDirection(node, YGFlexDirectionRow);
         placeChildren(node, horizontal(_alignment), vertical(_alignment));

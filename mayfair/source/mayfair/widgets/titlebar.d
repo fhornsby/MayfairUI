@@ -256,12 +256,10 @@ protected:
         float sw, sh, cw, ch, ew, eh;
         measureCell(_start, float.nan, sw, sh);
         measureCell(_end, float.nan, ew, eh);
-        // After the sidebar, if it says so: the sidebar's edge is from the bar's own, and the
-        // start is inside its padding
+        // After the sidebar, if it says so, as far in from its edge as it otherwise is from the
+        // window's: the bar's left padding. (Right on the edge, the first button touched it.)
         const padLeft = YGNodeLayoutGetPadding(node, YGEdgeLeft);
-        float offset = _startAfterSidebar ? sidebarEdge - padLeft : 0;
-        if (offset < 0)
-            offset = 0;
+        float offset = _startAfterSidebar && sidebarEdge > 0 ? sidebarEdge : 0;
         _leastWidthBeside = sw + ew + 2 * gap + minCellWidth(_centre)
                           + padLeft + YGNodeLayoutGetPadding(node, YGEdgeRight);
         // A sidebar that can't be tucked away is always beside it, and the window can't go narrower

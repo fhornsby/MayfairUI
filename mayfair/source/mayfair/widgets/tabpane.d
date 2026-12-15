@@ -30,9 +30,9 @@ import mayfair.widgets.widget;
     Only the selected tab's page is in the tree, so what's on the others isn't drawn, laid out, or
     reached by Tab or a screen reader, and keeps whatever state it had for when it's shown again.
 
-    Its style class is "tab-pane". Inside it, the tabs are in a `.tab-header-area`, each a `.tab`
-    -- :selected for the one shown -- with a `.tab-close-button` if it closes, and the page is in
-    a `.tab-content-area`. To a screen reader the tabs are a tab list, and the page a tab panel.
+    Its style class is "tab-pane". Inside it, the tabs are in a `.tab-header-area`, in a row that's
+    a `.tab-strip`, each a `.tab` -- :selected for the one shown -- with a `.tab-close-button` if
+    it closes, and the page is in a `.tab-content-area`. To a screen reader the tabs are a tab list, and the page a tab panel.
 */
 class TabPane : Widget
 {
@@ -43,6 +43,7 @@ public:
         YGNodeStyleSetFlexDirection(node, YGFlexDirectionColumn);
 
         _strip = new Row().alignment(Pos.bottomLeft).fillHeight(false);
+        _strip.styleClass.add("tab-strip"); // for a theme to space the tabs
         _strip.setAccessibleRole(AccessibleRole.tabList);
         // Scrolling sideways when there are more tabs than fit, as tall as the tabs
         _headerArea = new ScrollPane(_strip).fitToHeight(true);
