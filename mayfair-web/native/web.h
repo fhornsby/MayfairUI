@@ -34,7 +34,18 @@ typedef struct {
     double progress;
     bool loading, can_go_back, can_go_forward;
     int find_matches; // of the text mw_find() looks for: -1 while it isn't, 0 if there are none
+    unsigned icon_serial; // changes whenever mw_icon() would give another picture
 } MWState;
+
+/*
+    The page's icon, its favicon, as mw_icon() gives it: width by height pixels of premultiplied
+    BGRA, rows stride bytes apart, good until MWState.icon_serial changes or the view goes. pixels
+    is NULL while the page has none, and always with WebKit older than 2.54, which can't say.
+*/
+typedef struct {
+    const void *pixels;
+    unsigned width, height, stride;
+} MWIcon;
 
 typedef enum {
     MW_DOWNLOAD_RUNNING,
@@ -132,6 +143,7 @@ uint64_t mw_frame_shown(MWView *);
 void mw_frame_done(MWView *, uint64_t ticket);
 
 MWState mw_state(MWView *);
+MWIcon mw_icon(MWView *);
 void mw_load(MWView *, const char *uri);
 void mw_load_html(MWView *, const char *html, const char *base_uri);
 void mw_back(MWView *);

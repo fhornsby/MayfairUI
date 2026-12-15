@@ -32,6 +32,11 @@
 #include <wpe/wpe-platform.h>
 #include <xf86drm.h>
 
+// Page icons, favicons, as pixels: the WebKitImage API, new in WebKit 2.54
+#if WEBKIT_CHECK_VERSION(2, 54, 0)
+#define MW_PAGE_ICONS 1
+#endif
+
 #ifdef MW_DMABUF
 // Mayfair's wgpu-native, as built from source with vendor/patches/wgpu-native
 #include <webgpu.h>
@@ -59,6 +64,11 @@ struct MWView {
     GQueue new_windows; // NewWindow: links the page asked to open in a new window, oldest first
     char *find_text;    // what mw_find() last looked for, NULL once it's stopped
     int find_matches;
+
+#ifdef MW_PAGE_ICONS
+    WebKitImage *icon;  // the page icon mw_icon() gives
+#endif
+    unsigned icon_serial;
 };
 
 typedef struct {
@@ -953,12 +963,24 @@ static void download_started(WebKitNetworkSession *session, WebKitDownload *down
     ++downloads_serial;
 }
 
+// Page icons kept by a session -- in memory for an ephemeral one, beside its data otherwise --
+// so its views can say theirs (see page_icons_changed)
+static void keep_icons(WebKitNetworkSession *session)
+{
+#ifdef MW_PAGE_ICONS
+    webkit_website_data_manager_set_favicons_enabled(webkit_network_session_get_website_data_manager(session), TRUE);
+#else
+    (void) session;
+#endif
+}
+
 /// A session for a new view: the one kept in storage, or, if ephemeral or there's none, its own.
 static WebKitNetworkSession *session_for(bool ephemeral)
 {
     if (ephemeral || !storage_data) {
         WebKitNetworkSession *session = webkit_network_session_new_ephemeral();
         g_signal_connect(session, "download-started", G_CALLBACK(download_started), NULL);
+        keep_icons(session);
         return session;
     }
     if (!stored) {
@@ -972,8 +994,62 @@ static WebKitNetworkSession *session_for(bool ephemeral)
                                                      WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE);
         g_free(cookies);
         g_signal_connect(stored, "download-started", G_CALLBACK(download_started), NULL);
+        keep_icons(stored);
     }
     return g_object_ref(stored);
+}
+
+/* ---- Page icons ------------------------------------------------------------------------------ */
+
+#ifdef MW_PAGE_ICONS
+/*
+    The page's icons changed: the one kept is the one nearest 32 pixels across, a bigger one before
+    a smaller -- shown at 16 points, that's sharp on a screen at twice the scale, and scales down
+    well on one that isn't.
+*/
+static void page_icons_changed(WebKitWebView *web, GParamSpec *pspec, MWView *view)
+{
+    (void) pspec;
+    WebKitImageList *icons = webkit_web_view_get_page_icons(web);
+    const gsize count = icons ? webkit_image_list_get_length(icons) : 0;
+    WebKitImage *best = NULL;
+    int best_score = INT_MAX;
+    for (gsize i = 0; i < count; ++i) {
+        WebKitImage *image = webkit_image_list_get(icons, i);
+        const int width = webkit_image_get_width(image);
+        if (width <= 0 || webkit_image_get_height(image) <= 0)
+            continue;
+        const int score = width >= 32 ? width - 32 : (32 - width) * 4;
+        if (score < best_score) {
+            best = image;
+            best_score = score;
+        }
+    }
+    if (best == view->icon)
+        return;
+    g_clear_object(&view->icon);
+    view->icon = best ? g_object_ref(best) : NULL;
+    ++view->icon_serial;
+}
+#endif
+
+MWIcon mw_icon(MWView *view)
+{
+#ifdef MW_PAGE_ICONS
+    if (view->icon) {
+        GBytes *bytes = webkit_image_as_bytes(view->icon);
+        const unsigned width = (unsigned) webkit_image_get_width(view->icon);
+        const unsigned height = (unsigned) webkit_image_get_height(view->icon);
+        const unsigned stride = webkit_image_get_stride(view->icon);
+        gsize size = 0;
+        const void *pixels = bytes ? g_bytes_get_data(bytes, &size) : NULL;
+        if (pixels && size >= (gsize) stride * height)
+            return (MWIcon) { pixels, width, height, stride };
+    }
+#else
+    (void) view;
+#endif
+    return (MWIcon) { NULL, 0, 0, 0 };
 }
 
 /* ---- Views, continued ------------------------------------------------------------------------ */
@@ -1058,6 +1134,9 @@ MWView *mw_create(bool ephemeral)
     g_signal_connect(view->web, "load-failed", G_CALLBACK(failed), view);
     g_signal_connect(view->web, "web-process-terminated", G_CALLBACK(terminated), view);
     g_signal_connect(view->web, "decide-policy", G_CALLBACK(decide_policy), view);
+#ifdef MW_PAGE_ICONS
+    g_signal_connect(view->web, "notify::page-icons", G_CALLBACK(page_icons_changed), view);
+#endif
     WebKitFindController *find = webkit_web_view_get_find_controller(view->web);
     g_signal_connect(find, "found-text", G_CALLBACK(found_text), view);
     g_signal_connect(find, "failed-to-find-text", G_CALLBACK(found_no_text), view);
@@ -1088,6 +1167,9 @@ void mw_destroy(MWView *view)
     g_object_unref(view->web);
     g_queue_clear_full(&view->new_windows, free_new_window);
     g_free(view->find_text);
+#ifdef MW_PAGE_ICONS
+    g_clear_object(&view->icon);
+#endif
     g_free(view->error);
     g_free(view->cursor);
     g_free(view);
@@ -1152,7 +1234,8 @@ MWState mw_state(MWView *view)
         webkit_web_view_is_loading(web),
         webkit_web_view_can_go_back(web),
         webkit_web_view_can_go_forward(web),
-        view->find_matches
+        view->find_matches,
+        view->icon_serial
     };
 }
 

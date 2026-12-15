@@ -4,12 +4,13 @@ import core.atomic : atomicLoad, atomicStore;
 import core.memory : GC;
 import core.time : Duration, MonoTime, msecs;
 import std.algorithm.comparison : min, max;
-import std.math : ceil, lround;
+import std.math : ceil, fabs, lround;
 import std.string : fromStringz, toStringz;
 
 import sdl : SDL_Window, SDL_GetDisplayForWindow, SDL_GetCurrentDisplayMode;
 import mayfair.accessibility;
 import mayfair.animation.animation;
+import mayfair.images.image : Image;
 import mayfair.layout;
 import mayfair.properties;
 import mayfair.renderers.thorvg;
@@ -76,6 +77,9 @@ public:
     mixin(declareReadOnlyProperty!(bool, "canGoForward", "false"));
     /// How many matches find() found: -1 while it isn't looking, 0 if there are none.
     mixin(declareReadOnlyProperty!(int, "findMatches", "-1"));
+    /// The page's icon, its favicon, as WebKit found it; null while it has none, and always with
+    /// WebKit older than 2.54. Its pixels are its own size, about 32 across where the site has one.
+    mixin(declareReadOnlyProperty!(Image, "icon", "null"));
     /// The page's zoom, text and pictures alike: 1 is 100%.
     mixin(declareProperty!(double, "zoom", "1", q{ if (_browser) mw_zoom(_browser, _zoom); }));
 
@@ -181,6 +185,10 @@ protected:
     override void mounted() nothrow
     {
         _holder = addPaint(tvg_scene_new());
+        // The page, kept inside the widget: a frame for a bigger size than it is now, drawn at its
+        // own size while the window's being made smaller, is cut off at its edges
+        _clip = tvg_shape_new();
+        tvg_paint_set_clip(_holder, _clip); // held by the holder, and freed with it
         _serial = 0;
         requestUpdate();
     }
@@ -198,7 +206,7 @@ protected:
         _width = _height = 0;
         _sentWidth = _sentHeight = 0;
         // The holder goes with the widget's paints, and the picture in it with the holder
-        _holder = _picture = null;
+        _holder = _picture = _clip = null;
         forgetPictures();
         releaseTexture();
     }
@@ -240,6 +248,7 @@ protected:
             }
             if (_zoom != 1)
                 mw_zoom(_browser, _zoom);
+            _iconSerial = 0; // a new view's count starts again
         }
         if (!_browser)
             return;
@@ -271,9 +280,25 @@ protected:
     {
         if (_picture)
         {
-            auto transform = Tvg_Matrix(_innerWidth / _shownWidth, 0, x + _left,
-                                       0, _innerHeight / _shownHeight, y + _top, 0, 0, 1);
+            /*
+                A frame for this size fills it exactly: it was made for the size rounded up to
+                whole points, and is fitted to the fraction. One for another size -- the window's
+                being resized, and WebKit hasn't caught up -- is drawn at its own size from the top
+                left, the background beside or below it, rather than stretched to fit, which
+                squashed the page and then jumped as the right frame came.
+            */
+            const frameScale = _shownScale > 0 ? _shownScale : 1.0f;
+            const fits = fabs(_shownWidth / frameScale - _innerWidth) < 1
+                      && fabs(_shownHeight / frameScale - _innerHeight) < 1;
+            const sx = fits ? _innerWidth / _shownWidth : 1 / frameScale;
+            const sy = fits ? _innerHeight / _shownHeight : 1 / frameScale;
+            auto transform = Tvg_Matrix(sx, 0, x + _left, 0, sy, y + _top, 0, 0, 1);
             tvg_paint_set_transform(_picture, &transform);
+        }
+        if (_clip)
+        {
+            tvg_shape_reset(_clip);
+            tvg_shape_append_rect(_clip, x + _left, y + _top, _innerWidth, _innerHeight, 0, 0, true);
         }
         if (_awaiting)
             _painted = true; // presented at the end of this frame: the loop tells WebKit next pulse
@@ -393,11 +418,12 @@ private:
     string _findText;
     float _lastScrollX = 0, _lastScrollY = 0;
     MWView* _browser;
-    Tvg_Paint _holder, _picture;
+    Tvg_Paint _holder, _picture, _clip;
     string _cursorName;
     ulong _serial;
     float _left = 0, _top = 0, _innerWidth = 0, _innerHeight = 0;
-    float _scale = 1, _sentScale = 1;
+    float _scale = 1, _sentScale = 1, _shownScale = 1;
+    uint _iconSerial;
     uint _width, _height, _sentWidth, _sentHeight, _shownWidth, _shownHeight;
 
     // A frame handed over and not yet said to be on the screen: see WebLoop
@@ -506,6 +532,7 @@ private:
         }
         _shownWidth = width;
         _shownHeight = height;
+        _shownScale = _sentScale; // the scale WebKit was last asked to draw at: this frame's
     }
 
     void clearFrame() nothrow @nogc
@@ -790,7 +817,7 @@ private:
             || _loadError != fromStringz(state.error) || _loading != state.loading
             || _progress != state.progress || _canGoBack != state.can_go_back
             || _canGoForward != state.can_go_forward || _cursorName != fromStringz(state.cursor)
-            || _findMatches != state.find_matches)
+            || _findMatches != state.find_matches || _iconSerial != state.icon_serial)
             requestUpdate();
         // The links the page asked to open in a new window: the app's, after this pump
         bool background;
@@ -829,6 +856,35 @@ private:
         if (!_closed) _setCanGoForward(state.can_go_forward);
         if (!_closed) _setLoading(state.loading);
         if (!_closed) _setFindMatches(_findText.length ? state.find_matches : -1);
+        if (!_closed && _iconSerial != state.icon_serial)
+        {
+            _iconSerial = state.icon_serial;
+            _setIcon(iconImage(mw_icon(_browser)));
+        }
+    }
+
+    // WebKit's premultiplied BGRA, as an image of straight RGBA
+    static Image iconImage(MWIcon icon)
+    {
+        if (!icon.pixels || !icon.width || !icon.height || icon.stride < icon.width * 4)
+            return null;
+        auto rgba = new ubyte[icon.width * icon.height * 4];
+        foreach (y; 0 .. icon.height)
+        {
+            const row = cast(const(ubyte)*) icon.pixels + y * icon.stride;
+            foreach (x; 0 .. icon.width)
+            {
+                const p = row + x * 4;
+                auto q = rgba.ptr + (y * icon.width + x) * 4;
+                const a = p[3];
+                ubyte unmultiply(ubyte c) { return a ? cast(ubyte) min(255, (c * 255 + a / 2) / a) : 0; }
+                q[0] = unmultiply(p[2]);
+                q[1] = unmultiply(p[1]);
+                q[2] = unmultiply(p[0]);
+                q[3] = a;
+            }
+        }
+        return Image.fromPixels(icon.width, icon.height, rgba);
     }
 }
 

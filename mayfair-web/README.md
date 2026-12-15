@@ -43,6 +43,8 @@ for example in a private window.
 - `zoom` scales the page; 1 is actual size.
 - `find(text, backwards)` highlights matches and moves to the next or previous one. `findMatches`
   is the match count, or -1 when nothing is searched. `find(null)` clears the search.
+- `icon` is the page's favicon as an `Image`, about 32 pixels across where the site has one, or
+  null. It needs WebKit 2.54 or newer; with an older WebKit it's always null.
 - `onNewWindow((url, background) { ... })` is called for links that ask for a new window: a
   `target="_blank"` link, `window.open`, a middle click, or Ctrl+click (`background` is true for
   the last two). The page itself doesn't navigate, so the app decides where the link opens.
