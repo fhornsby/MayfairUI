@@ -51,9 +51,46 @@ for example in a private window.
   behind the one showing keep loading, and their titles and icons update. Such a view also starts
   as soon as it's given somewhere to go, once any view in a window has started WebKit. It's only
   released by `close()`.
-- `onNewWindow((url, background) { ... })` is called for links that ask for a new window: a
-  `target="_blank"` link, `window.open`, a middle click, or Ctrl+click (`background` is true for
-  the last two). The page itself doesn't navigate, so the app decides where the link opens.
+- `onOpenView((view, url) { ... })` is called with a new `WebView` when the page opens a window:
+  a `target="_blank"` link or `window.open`. The view is already loading `url`, and the page that
+  opened it is its `window.opener`, so sign-in popups and the like work. Show it (in a new tab,
+  say) or `close()` it.
+- `onNewWindow((url, background) { ... })` is called for a link clicked with the middle button or
+  Ctrl (`background` is true), and for pages' new windows when there's no `onOpenView`. The page
+  itself doesn't navigate, so the app decides where the link opens.
+- `onCloseRequested({ ... })` is called when the page calls `window.close()`.
+- `fullscreen` is true while the page wants the whole screen (a video, a game). The app gives it
+  the screen and calls `showFullscreen(true)`; `showFullscreen(false)` takes it back (Escape).
+- `certificateErrors` says why a site's certificate wasn't trusted (GLib's `GTlsCertificateFlags`),
+  set just before `loadError`. `allowCertificate()` trusts it for that site for the session, and
+  loads it again.
+- `WebView.application(name, version)` adds the app's name to the user agent.
+
+### What a page asks
+
+`onRequest((request) { ... })` is called with a `PageRequest` for everything a page needs the
+app for. `request.kind` says what it is, and the request is answered once, with `answer()` or a
+shorthand:
+
+| Kind | What it is | Answer |
+| --- | --- | --- |
+| `alert`, `confirm`, `prompt` | the page's dialogs: `message`, and `text` for a prompt's suggestion | `accept()`, `decline()`, `answer(true, 0, text)` |
+| `leave` | leaving a page that asked to be asked first | `accept()` to leave |
+| `choice` | a `<select>`'s list: `items`, under `x`, `y`, `width`, `height` | `choose(index)` |
+| `files` | `<input type="file">`: `items` are the media types it takes; `multiple` | `chooseFiles(paths)` |
+| `login` | HTTP authentication: `url` is the host, `message` the realm, `text` a user name | `logIn(user, password)` |
+| `permission` | `permissions`: camera, microphone, screen, location, notifications... | `accept()` or `decline()` |
+| `menu` | the context menu at `x`, `y`: WebKit's `items`; `hit` says if there's a link (`url`), image or video | `choose(index)` |
+| `notification` | a notification: `message` and `text` | `accept()` when it's clicked, `decline()` when it's dismissed |
+
+`decline()` turns any of them down. Without a handler, every request is turned down. A request
+the page stops waiting for (a `<select>` it closes, a notification it takes back) calls
+`onWithdrawn`.
+
+### The clipboard
+
+What a page copies goes on the desktop's clipboard, in every format it's in. What another app
+copies is what a page pastes. Mayfair's `Clipboard.changes` tells the view when that happens.
 
 ### Downloads
 

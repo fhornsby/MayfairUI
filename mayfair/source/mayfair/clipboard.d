@@ -143,6 +143,23 @@ struct Clipboard
 {
     @disable this(); // namespace only
 
+    /*
+        Changes whenever what's on the clipboard does, whoever put it there: for something that
+        keeps a copy of its own, a web page's, to know when it's out of date.
+    */
+    static uint changes() nothrow @nogc { return _changes; }
+    /// Whether what's on it now was put there by this app.
+    static bool ours() nothrow @nogc { return _ours; }
+
+    package static void noteChanged(bool owner) nothrow @nogc
+    {
+        ++_changes;
+        _ours = owner;
+    }
+
+    private __gshared uint _changes;
+    private __gshared bool _ours;
+
     /// What's on the clipboard, or null if there's no text on it.
     static string text()
     {

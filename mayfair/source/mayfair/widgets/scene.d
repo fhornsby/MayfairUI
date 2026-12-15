@@ -354,9 +354,10 @@ public:
         const h = windowHeight - 2 * m > 0 ? windowHeight - 2 * m : 0;
         contentWidth = w;
         contentHeight = h;
-        // The title bar along the top at its own height, and the root in what's below it
+        // The title bar along the top at its own height, and the root in what's below it: all
+        // of it, while the title bar's hidden, as for a video that has the whole screen
         float top = 0;
-        if (_titleBar)
+        if (_titleBar && _titleBar.visible)
         {
             YGNodeCalculateLayout(_titleBar.node, w, float.nan, YGDirectionLTR);
             _titleBar.cellX = m;

@@ -2,6 +2,7 @@
 #define MAYFAIR_WEB_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct MWView MWView;
@@ -36,6 +37,13 @@ typedef struct {
     int find_matches; // of the text mw_find() looks for: -1 while it isn't, 0 if there are none
     unsigned icon_serial; // changes whenever mw_icon() would give another picture
     unsigned snapshot_serial; // changes whenever mw_snapshot_image() would
+    bool close_requested; // the page asked to close its window: window.close()
+    bool fullscreen;      // the page wants the whole screen, a video say; see mw_fullscreen()
+    /*
+        Why the certificate of the page that couldn't be loaded wasn't trusted, as GLib's
+        GTlsCertificateFlags: 0 unless that's why it failed. mw_allow_certificate() lets it in.
+    */
+    unsigned certificate_errors;
 } MWState;
 
 /*
@@ -123,6 +131,9 @@ void mw_set_storage(const char *data_dir, const char *cache_dir);
 /// The folder downloads are saved in, made if need be. NULL, as it starts, turns them down.
 void mw_set_download_folder(const char *folder);
 
+/// The app's name and version, after WebKit's own in the user agent every view sends from now on.
+void mw_set_application(const char *name, const char *version);
+
 /// A view, in the storage mw_set_storage() set, or with a session of its own if ephemeral.
 MWView *mw_create(bool ephemeral);
 void mw_destroy(MWView *);
@@ -175,6 +186,143 @@ void mw_find(MWView *, const char *text, bool backwards);
 */
 char *mw_take_new_window(MWView *, bool *background);
 void mw_free(void *);
+/*
+    The views the page opened -- a target="_blank" link, window.open() -- each already loading
+    and still linked to the page that opened it (window.opener), oldest first, or NULL for none:
+    the app's own from now on, to show or mw_destroy(). *uri is where it's going, or NULL; free it
+    with mw_free().
+*/
+MWView *mw_take_opened(MWView *, char **uri);
+
+/*
+    The page wants the whole screen (MWState.fullscreen), or to leave it: once the app has given it
+    the screen, or taken it back, it says so here. Saying false while the page has it takes it back:
+    Escape, say.
+*/
+void mw_fullscreen(MWView *, bool on);
+
+/// Trusts the certificate the last page couldn't be loaded with, for its host, for the session.
+void mw_allow_certificate(MWView *);
+
+/* ---- What a page asks of the app ----------------------------------------------------------- */
+
+typedef enum {
+    MW_REQUEST_ALERT,      // alert(): message
+    MW_REQUEST_CONFIRM,    // confirm(): message. ok is the answer
+    MW_REQUEST_PROMPT,     // prompt(): message, and text the answer it suggests. ok and text
+    MW_REQUEST_LEAVE,      // leaving a page that asked to be asked first. ok to leave
+    MW_REQUEST_CHOICE,     // a <select>'s list: the items, under x, y, width, height. ok and index
+    MW_REQUEST_FILES,      // <input type="file">: the items are the media types it takes, and
+                           // MW_REQUEST_MULTIPLE says if it takes several. ok and text, a path a line
+    MW_REQUEST_LOGIN,      // a site wants a user name and password: uri is the host, message the
+                           // realm, text a user name to suggest. ok, text and text2 the password
+    MW_REQUEST_PERMISSION, // flags are what it wants, MWPermission's; uri the domain wanting it for a
+                           // storage request. ok to allow it
+    MW_REQUEST_MENU,       // the secondary button, at x, y: the items WebKit offers, and flags,
+                           // MWHit's, say what's there -- uri a link, image_uri, media_uri. ok and index
+    MW_REQUEST_NOTIFY,     // a notification: message is its title, text its body. ok if it was
+                           // clicked, not if it was dismissed
+    MW_REQUEST_WITHDRAWN   // request `withdrawn` isn't wanted any more: a <select> closed by the
+                           // page, a notification it took back. It isn't answered
+} MWRequestKind;
+
+enum {
+    MW_REQUEST_MULTIPLE = 1 << 0, // files: several may be chosen
+    MW_REQUEST_RETRY = 1 << 1,    // login: the last one was wrong
+    MW_REQUEST_PROXY = 1 << 2     // login: for a proxy
+};
+
+typedef enum {
+    MW_PERMISSION_CAMERA = 1 << 0,
+    MW_PERMISSION_MICROPHONE = 1 << 1,
+    MW_PERMISSION_SCREEN = 1 << 2,        // sharing the screen
+    MW_PERMISSION_LOCATION = 1 << 3,
+    MW_PERMISSION_NOTIFICATIONS = 1 << 4,
+    MW_PERMISSION_POINTER_LOCK = 1 << 5,
+    MW_PERMISSION_DEVICES = 1 << 6,       // the names of cameras and microphones
+    MW_PERMISSION_CLIPBOARD = 1 << 7,     // reading what's been copied, from a script (GTK's only, so far)
+    MW_PERMISSION_STORAGE = 1 << 8,       // its cookies, when it's inside another site's page
+    MW_PERMISSION_MEDIA_KEYS = 1 << 9,    // DRM
+    MW_PERMISSION_OTHER = 1 << 10
+} MWPermission;
+
+typedef enum {
+    MW_HIT_LINK = 1 << 0,
+    MW_HIT_IMAGE = 1 << 1,
+    MW_HIT_MEDIA = 1 << 2,
+    MW_HIT_EDITABLE = 1 << 3,
+    MW_HIT_SELECTION = 1 << 4
+} MWHit;
+
+/*
+    What a request is, as mw_take_request() gives it. Its strings are good until it's answered, or
+    the view goes; a NULL is "".
+*/
+typedef struct {
+    unsigned id;
+    MWRequestKind kind;
+    unsigned flags;
+    const char *message, *text, *uri, *image_uri, *media_uri;
+    int x, y, width, height;
+    unsigned n_items;
+    unsigned withdrawn;
+} MWRequest;
+
+enum {
+    MW_ITEM_ENABLED = 1 << 0,
+    MW_ITEM_SELECTED = 1 << 1,    // the <select>'s choice; a menu item that's on
+    MW_ITEM_GROUP_LABEL = 1 << 2, // an <optgroup>'s
+    MW_ITEM_GROUP_CHILD = 1 << 3, // in an <optgroup>
+    MW_ITEM_SEPARATOR = 1 << 4
+};
+
+/// What a menu item WebKit offers does, where an app might do it its own way; most are other.
+typedef enum {
+    MW_MENU_OTHER,
+    MW_MENU_OPEN_LINK,
+    MW_MENU_OPEN_LINK_IN_NEW_WINDOW,
+    MW_MENU_OPEN_IMAGE_IN_NEW_WINDOW,
+    MW_MENU_OPEN_MEDIA_IN_NEW_WINDOW,
+    MW_MENU_OPEN_FRAME_IN_NEW_WINDOW,
+    MW_MENU_BACK,
+    MW_MENU_FORWARD,
+    MW_MENU_STOP,
+    MW_MENU_RELOAD,
+    MW_MENU_INSPECT
+} MWMenuAction;
+
+typedef struct {
+    const char *label;
+    unsigned flags;
+    MWMenuAction action;
+} MWItem;
+
+/// The oldest request not yet taken, into *request, or false for none.
+bool mw_take_request(MWView *, MWRequest *request);
+/// Item `index` of a request taken and not answered.
+MWItem mw_request_item(MWView *, unsigned id, unsigned index);
+/*
+    Answers request `id`, as its kind says what ok, index, text and text2 are. Each is answered
+    once; one that isn't by the time the view goes is turned down then.
+*/
+void mw_answer(MWView *, unsigned id, bool ok, unsigned index, const char *text, const char *text2);
+
+/* ---- The clipboard ---------------------------------------------------------------------------- */
+
+/// Changes when a page has copied something: what, in each of mw_clipboard_formats().
+unsigned mw_clipboard_serial(void);
+/// The media types what a page copied is in, NULL-terminated; NULL for nothing.
+const char *const *mw_clipboard_formats(void);
+/// What a page copied, as `format`: good until the next call. False if it isn't in that format.
+bool mw_clipboard_get(const char *format, const void **data, size_t *size);
+/*
+    The desktop's clipboard has something else on it, in these formats (NULL-terminated), for a
+    page to paste: WebKit asks `read` for it in a format, synchronously, on the UI thread, and it
+    answers by calling mw_clipboard_put() with `sink`.
+*/
+void mw_clipboard_external(const char *const *formats);
+void mw_set_clipboard_reader(void (*read)(const char *format, void *sink, void *data), void *data);
+void mw_clipboard_put(void *sink, const void *data, size_t size);
 
 /// Changes whenever a download starts, moves on or ends: for the app to look again after mw_pump().
 uint64_t mw_downloads_changed(void);

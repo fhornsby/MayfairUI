@@ -15,8 +15,11 @@ if [ "${1:-}" = --install-deps ]; then
         libjxl-dev libhyphen-dev libwoff-dev libxslt1-dev libavif-dev \
         libsystemd-dev liblcms2-dev libenchant-2-dev libdrm-dev libgbm-dev libbacktrace-dev \
         libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev \
-        gstreamer1.0-plugins-good gstreamer1.0-gl \
+        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-gl \
+        gstreamer1.0-plugins-bad gstreamer1.0-libav \
         libclang-dev
+    # Video needs GStreamer's plugins as well as its libraries: the parsers in -bad and the
+    # decoders in -libav are what sites like YouTube play through, which stop partway without them.
     # Mayfair's wgpu-native is built from source, patched to import WebKit's GPU buffers; Ubuntu's
     # own Rust can be older than wgpu needs, so it comes from rustup
     command -v cargo >/dev/null 2>&1 || printf '\nInstall Rust with rustup (https://rustup.rs) to build wgpu-native.\n'

@@ -71,7 +71,23 @@ struct MWView {
     GCancellable *snapshotting; // while one's being taken
 #endif
     unsigned icon_serial, snapshot_serial;
+
+    GQueue requests;      // Pending: what the page asked of the app, oldest first
+    unsigned last_request;
+    GQueue opened;        // Opened: views the page opened, for the app to take
+    bool close_requested;
+    bool fullscreen;      // the page wants it
+    bool fullscreen_shown; // the app's given it
+    GTlsCertificate *bad_certificate; // the one the last page failed with, and where
+    char *bad_uri;
+    unsigned certificate_errors;
+    int press_x, press_y; // where the last button went down: where a context menu goes
 };
+
+typedef struct {
+    MWView *view;
+    char *uri;
+} Opened;
 
 typedef struct {
     char *uri;
@@ -425,8 +441,62 @@ struct _MayfairDisplay {
     WPEDRMDevice *drm;         // the GPU Mayfair draws with, when it can import DMA-BUFs
     WPEBufferFormats *formats; // what it can import
     WPEScreen *screen;
+    WPEClipboard *clipboard;
 };
 G_DEFINE_FINAL_TYPE(MayfairDisplay, mayfair_display, WPE_TYPE_DISPLAY)
+
+/*
+    The clipboard pages copy to and paste from: the desktop's, through the app. What a page copies
+    is the app's to put on the desktop's clipboard (mw_clipboard_serial() changes), and what's on
+    the desktop's from elsewhere the app says (mw_clipboard_external()), and reads for WebKit when
+    a page pastes it (mw_set_clipboard_reader()).
+*/
+#define MAYFAIR_TYPE_CLIPBOARD (mayfair_clipboard_get_type())
+G_DECLARE_FINAL_TYPE(MayfairClipboard, mayfair_clipboard, MAYFAIR, CLIPBOARD, WPEClipboard)
+struct _MayfairClipboard {
+    WPEClipboard parent;
+};
+G_DEFINE_FINAL_TYPE(MayfairClipboard, mayfair_clipboard, WPE_TYPE_CLIPBOARD)
+
+static unsigned clipboard_serial;
+static bool clipboard_local;
+static char *app_name, *app_version;
+static void (*clipboard_reader)(const char *format, void *sink, void *data);
+static void *clipboard_reader_data;
+
+static void clipboard_changed(WPEClipboard *clipboard, GPtrArray *formats, gboolean is_local,
+                              WPEClipboardContent *content)
+{
+    WPE_CLIPBOARD_CLASS(mayfair_clipboard_parent_class)->changed(clipboard, formats, is_local, content);
+    clipboard_local = is_local; // what's on it is what a page copied
+    if (is_local) {
+        ++clipboard_serial;
+        poke();
+    }
+}
+
+static GBytes *clipboard_read(WPEClipboard *clipboard, const char *format)
+{
+    (void) clipboard;
+    if (!clipboard_reader)
+        return NULL;
+    GByteArray *sink = g_byte_array_new();
+    clipboard_reader(format, sink, clipboard_reader_data);
+    // Nothing put is nothing there: an empty array, a NULL
+    if (!sink->len) {
+        g_byte_array_unref(sink);
+        return NULL;
+    }
+    return g_byte_array_free_to_bytes(sink);
+}
+
+static void mayfair_clipboard_class_init(MayfairClipboardClass *klass)
+{
+    WPE_CLIPBOARD_CLASS(klass)->changed = clipboard_changed;
+    WPE_CLIPBOARD_CLASS(klass)->read = clipboard_read;
+}
+
+static void mayfair_clipboard_init(MayfairClipboard *clipboard) { (void) clipboard; }
 
 #define MAYFAIR_TYPE_TOPLEVEL (mayfair_toplevel_get_type())
 G_DECLARE_FINAL_TYPE(MayfairToplevel, mayfair_toplevel, MAYFAIR, TOPLEVEL, WPEToplevel)
@@ -449,10 +519,31 @@ static gboolean toplevel_resize(WPEToplevel *toplevel, int width, int height)
     return FALSE;
 }
 
+static gboolean set_view_fullscreen(WPEToplevel *toplevel, WPEView *wpe, gpointer data)
+{
+    (void) toplevel;
+    MWView *view = MAYFAIR_IS_VIEW(wpe) ? MAYFAIR_VIEW(wpe)->owner : NULL;
+    if (view)
+        view->fullscreen = GPOINTER_TO_INT(data);
+    return FALSE;
+}
+
+/*
+    A page asking for the whole screen, for a video say, or to leave it: the app's asked (see
+    MWState.fullscreen), and says when it's done with mw_fullscreen(), which tells WebKit.
+*/
+static gboolean toplevel_set_fullscreen(WPEToplevel *toplevel, gboolean fullscreen)
+{
+    wpe_toplevel_foreach_view(toplevel, set_view_fullscreen, GINT_TO_POINTER(fullscreen ? 1 : 0));
+    poke();
+    return TRUE;
+}
+
 static void mayfair_toplevel_class_init(MayfairToplevelClass *klass)
 {
     WPE_TOPLEVEL_CLASS(klass)->get_screen = toplevel_get_screen;
     WPE_TOPLEVEL_CLASS(klass)->resize = toplevel_resize;
+    WPE_TOPLEVEL_CLASS(klass)->set_fullscreen = toplevel_set_fullscreen;
 }
 
 static void mayfair_toplevel_init(MayfairToplevel *toplevel) { (void) toplevel; }
@@ -488,6 +579,15 @@ static WPEBufferFormats *display_get_preferred_buffer_formats(WPEDisplay *displa
     return MAYFAIR_DISPLAY(display)->formats;
 }
 
+// Transfer none: the display keeps it
+static WPEClipboard *display_get_clipboard(WPEDisplay *display)
+{
+    MayfairDisplay *mayfair = MAYFAIR_DISPLAY(display);
+    if (!mayfair->clipboard)
+        mayfair->clipboard = g_object_new(MAYFAIR_TYPE_CLIPBOARD, "display", display, NULL);
+    return mayfair->clipboard;
+}
+
 static guint display_get_n_screens(WPEDisplay *display)
 {
     return MAYFAIR_DISPLAY(display)->screen ? 1 : 0;
@@ -504,6 +604,7 @@ static void display_dispose(GObject *object)
     g_clear_pointer(&display->drm, wpe_drm_device_unref);
     g_clear_object(&display->formats);
     g_clear_object(&display->screen);
+    g_clear_object(&display->clipboard);
     G_OBJECT_CLASS(mayfair_display_parent_class)->dispose(object);
 }
 
@@ -517,6 +618,7 @@ static void mayfair_display_class_init(MayfairDisplayClass *klass)
     display_class->get_drm_device = display_get_drm_device;
     display_class->get_preferred_buffer_formats = display_get_preferred_buffer_formats;
     display_class->get_n_screens = display_get_n_screens;
+    display_class->get_clipboard = display_get_clipboard;
     display_class->get_screen = display_get_screen;
 }
 
@@ -728,6 +830,74 @@ bool mw_init(void *wgpu_device)
     return true;
 }
 
+void mw_set_application(const char *name, const char *version)
+{
+    g_free(app_name);
+    g_free(app_version);
+    app_name = g_strdup(name);
+    app_version = g_strdup(version);
+}
+
+/* ---- The clipboard, continued ---------------------------------------------------------------- */
+
+static GBytes *clipboard_got; // what mw_clipboard_get() gave last
+
+static WPEClipboard *the_clipboard(void)
+{
+    return display ? wpe_display_get_clipboard(WPE_DISPLAY(display)) : NULL;
+}
+
+unsigned mw_clipboard_serial(void) { return clipboard_serial; }
+
+const char *const *mw_clipboard_formats(void)
+{
+    WPEClipboard *clipboard = the_clipboard();
+    return clipboard && clipboard_local ? wpe_clipboard_get_formats(clipboard) : NULL;
+}
+
+bool mw_clipboard_get(const char *format, const void **data, size_t *size)
+{
+    g_clear_pointer(&clipboard_got, g_bytes_unref);
+    WPEClipboard *clipboard = the_clipboard();
+    if (!clipboard || !clipboard_local || !format || !*format)
+        return false;
+    clipboard_got = wpe_clipboard_read_bytes(clipboard, format);
+    if (!clipboard_got)
+        return false;
+    gsize length = 0;
+    *data = g_bytes_get_data(clipboard_got, &length);
+    *size = length;
+    return true;
+}
+
+void mw_clipboard_external(const char *const *formats)
+{
+    WPEClipboard *clipboard = the_clipboard();
+    if (!clipboard)
+        return;
+    GPtrArray *list = NULL;
+    if (formats && *formats) {
+        list = g_ptr_array_new_null_terminated(4, NULL, TRUE);
+        for (const char *const *f = formats; *f; ++f)
+            g_ptr_array_add(list, (gpointer) g_intern_string(*f));
+    }
+    WPE_CLIPBOARD_GET_CLASS(clipboard)->changed(clipboard, list, FALSE, NULL);
+    if (list)
+        g_ptr_array_unref(list);
+}
+
+void mw_set_clipboard_reader(void (*read)(const char *format, void *sink, void *data), void *data)
+{
+    clipboard_reader = read;
+    clipboard_reader_data = data;
+}
+
+void mw_clipboard_put(void *sink, const void *data, size_t size)
+{
+    if (sink && data && size)
+        g_byte_array_append(sink, data, (guint) size);
+}
+
 bool mw_zero_copy(void)
 {
     return display && display->drm;
@@ -751,8 +921,10 @@ void mw_screen(int width, int height, double scale, int refresh_mhz)
 static void started(WebKitWebView *web, WebKitLoadEvent event, MWView *view)
 {
     (void) web;
-    if (event == WEBKIT_LOAD_STARTED)
+    if (event == WEBKIT_LOAD_STARTED) {
         g_clear_pointer(&view->error, g_free);
+        view->certificate_errors = 0;
+    }
 }
 
 static gboolean failed(WebKitWebView *web, WebKitLoadEvent event, const char *uri, GError *error, MWView *view)
@@ -1148,9 +1320,10 @@ static gboolean decide_policy(WebKitWebView *web, WebKitPolicyDecision *decision
     const guint button = webkit_navigation_action_get_mouse_button(action);
     const guint mods = webkit_navigation_action_get_modifiers(action);
     const bool behind = link && (button == 2 || (button == 1 && (mods & WPE_MODIFIER_KEYBOARD_CONTROL)));
-    if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION && !behind)
+    // Any other new window is WebKit's to open, as a view linked to this one (see create)
+    if (!behind)
         return FALSE;
-    // A new window, or a link for one: the app opens it as it sees fit
+    // A link for a new tab behind: the app opens it as it sees fit, with no link to this page
     WebKitURIRequest *request = webkit_navigation_action_get_request(action);
     ask_for_window(view, request ? webkit_uri_request_get_uri(request) : NULL, behind);
     webkit_policy_decision_ignore(decision);
@@ -1169,39 +1342,671 @@ static void found_no_text(WebKitFindController *find, MWView *view)
     view->find_matches = 0;
 }
 
-MWView *mw_create(bool ephemeral)
+/* ---- What a page asks of the app ------------------------------------------------------------- */
+
+typedef struct {
+    char *label;
+    unsigned flags;
+    MWMenuAction action;
+    GAction *gaction; // a context menu item's, and what it's activated with
+    GVariant *target;
+} Item;
+
+typedef struct {
+    unsigned id;
+    MWRequestKind kind;
+    unsigned flags;
+    char *message, *text, *uri, *image_uri, *media_uri;
+    int x, y, width, height;
+    GArray *items; // Item
+    unsigned withdrawn;
+    bool taken;
+    // What WebKit's waiting on, one of them, by kind, with a reference held
+    WebKitScriptDialog *dialog;
+    GObject *object;
+    gulong handler; // the object's signal that the request's gone, connected while it's waiting
+} Pending;
+
+static void clear_item(void *data)
 {
-    if (!display)
-        return NULL;
+    Item *item = data;
+    g_free(item->label);
+    g_clear_object(&item->gaction);
+    g_clear_pointer(&item->target, g_variant_unref);
+}
+
+static void free_pending(Pending *p)
+{
+    if (p->handler)
+        g_signal_handler_disconnect(p->object, p->handler);
+    if (p->dialog)
+        webkit_script_dialog_unref(p->dialog);
+    g_clear_object(&p->object);
+    if (p->items)
+        g_array_free(p->items, TRUE);
+    g_free(p->message);
+    g_free(p->text);
+    g_free(p->uri);
+    g_free(p->image_uri);
+    g_free(p->media_uri);
+    g_free(p);
+}
+
+static Pending *ask(MWView *view, MWRequestKind kind)
+{
+    Pending *p = g_new0(Pending, 1);
+    p->id = ++view->last_request;
+    p->kind = kind;
+    g_queue_push_tail(&view->requests, p);
+    poke();
+    return p;
+}
+
+static void add_item(Pending *p, const char *label, unsigned flags, MWMenuAction action)
+{
+    if (!p->items) {
+        p->items = g_array_new(FALSE, TRUE, sizeof(Item));
+        g_array_set_clear_func(p->items, clear_item);
+    }
+    Item item = { g_strdup(label ? label : ""), flags, action, NULL, NULL };
+    g_array_append_val(p->items, item);
+}
+
+static Pending *find_request(MWView *view, unsigned id)
+{
+    for (GList *l = view->requests.head; l; l = l->next)
+        if (((Pending *) l->data)->id == id)
+            return l->data;
+    return NULL;
+}
+
+/*
+    WebKit's taken back what it asked: unless the app hasn't seen it yet, it's told, so it can
+    take down what it shows for it.
+*/
+static void withdraw(MWView *view, Pending *p)
+{
+    if (p->handler) {
+        g_signal_handler_disconnect(p->object, p->handler);
+        p->handler = 0;
+    }
+    g_queue_remove(&view->requests, p);
+    const bool taken = p->taken;
+    const unsigned id = p->id;
+    free_pending(p);
+    if (taken)
+        ask(view, MW_REQUEST_WITHDRAWN)->withdrawn = id;
+}
+
+static void withdraw_object(GObject *object, MWView *view)
+{
+    for (GList *l = view->requests.head; l; l = l->next) {
+        Pending *p = l->data;
+        if (p->object == object) {
+            withdraw(view, p);
+            return;
+        }
+    }
+}
+
+static gboolean script_dialog(WebKitWebView *web, WebKitScriptDialog *dialog, MWView *view)
+{
+    (void) web;
+    MWRequestKind kind;
+    switch (webkit_script_dialog_get_dialog_type(dialog)) {
+    case WEBKIT_SCRIPT_DIALOG_ALERT: kind = MW_REQUEST_ALERT; break;
+    case WEBKIT_SCRIPT_DIALOG_CONFIRM: kind = MW_REQUEST_CONFIRM; break;
+    case WEBKIT_SCRIPT_DIALOG_PROMPT: kind = MW_REQUEST_PROMPT; break;
+    default: kind = MW_REQUEST_LEAVE; break;
+    }
+    Pending *p = ask(view, kind);
+    p->message = g_strdup(webkit_script_dialog_get_message(dialog));
+    if (kind == MW_REQUEST_PROMPT)
+        p->text = g_strdup(webkit_script_dialog_prompt_get_default_text(dialog));
+    p->dialog = webkit_script_dialog_ref(dialog);
+    return TRUE;
+}
+
+static void option_menu_closed(WebKitOptionMenu *menu, MWView *view)
+{
+    withdraw_object(G_OBJECT(menu), view);
+}
+
+static gboolean show_option_menu(WebKitWebView *web, WebKitOptionMenu *menu, WebKitRectangle *rect, MWView *view)
+{
+    (void) web;
+    Pending *p = ask(view, MW_REQUEST_CHOICE);
+    if (rect) {
+        p->x = rect->x;
+        p->y = rect->y;
+        p->width = rect->width;
+        p->height = rect->height;
+    }
+    const guint count = webkit_option_menu_get_n_items(menu);
+    for (guint i = 0; i < count; ++i) {
+        WebKitOptionMenuItem *item = webkit_option_menu_get_item(menu, i);
+        unsigned flags = 0;
+        if (webkit_option_menu_item_is_enabled(item))
+            flags |= MW_ITEM_ENABLED;
+        if (webkit_option_menu_item_is_selected(item))
+            flags |= MW_ITEM_SELECTED;
+        if (webkit_option_menu_item_is_group_label(item))
+            flags |= MW_ITEM_GROUP_LABEL;
+        if (webkit_option_menu_item_is_group_child(item))
+            flags |= MW_ITEM_GROUP_CHILD;
+        add_item(p, webkit_option_menu_item_get_label(item), flags, MW_MENU_OTHER);
+    }
+    p->object = g_object_ref(G_OBJECT(menu));
+    p->handler = g_signal_connect(menu, "close", G_CALLBACK(option_menu_closed), view);
+    return TRUE;
+}
+
+static gboolean run_file_chooser(WebKitWebView *web, WebKitFileChooserRequest *request, MWView *view)
+{
+    (void) web;
+    Pending *p = ask(view, MW_REQUEST_FILES);
+    if (webkit_file_chooser_request_get_select_multiple(request))
+        p->flags |= MW_REQUEST_MULTIPLE;
+    const char *const *types = webkit_file_chooser_request_get_mime_types(request);
+    for (; types && *types; ++types)
+        add_item(p, *types, MW_ITEM_ENABLED, MW_MENU_OTHER);
+    p->object = g_object_ref(G_OBJECT(request));
+    return TRUE;
+}
+
+static void authentication_cancelled(WebKitAuthenticationRequest *request, MWView *view)
+{
+    withdraw_object(G_OBJECT(request), view);
+}
+
+static gboolean authenticate(WebKitWebView *web, WebKitAuthenticationRequest *request, MWView *view)
+{
+    (void) web;
+    switch (webkit_authentication_request_get_scheme(request)) {
+    case WEBKIT_AUTHENTICATION_SCHEME_CLIENT_CERTIFICATE_REQUESTED:
+    case WEBKIT_AUTHENTICATION_SCHEME_SERVER_TRUST_EVALUATION_REQUESTED:
+    case WEBKIT_AUTHENTICATION_SCHEME_CLIENT_CERTIFICATE_PIN_REQUESTED:
+        // Certificates of the user's own aren't something the app can give
+        webkit_authentication_request_cancel(request);
+        return TRUE;
+    default:
+        break;
+    }
+    Pending *p = ask(view, MW_REQUEST_LOGIN);
+    if (webkit_authentication_request_is_retry(request))
+        p->flags |= MW_REQUEST_RETRY;
+    if (webkit_authentication_request_is_for_proxy(request))
+        p->flags |= MW_REQUEST_PROXY;
+    const char *host = webkit_authentication_request_get_host(request);
+    const guint port = webkit_authentication_request_get_port(request);
+    p->uri = port && port != 80 && port != 443 ? g_strdup_printf("%s:%u", host ? host : "", port) : g_strdup(host);
+    p->message = g_strdup(webkit_authentication_request_get_realm(request));
+    WebKitCredential *proposed = webkit_authentication_request_get_proposed_credential(request);
+    if (proposed) {
+        p->text = g_strdup(webkit_credential_get_username(proposed));
+        webkit_credential_free(proposed);
+    }
+    p->object = g_object_ref(G_OBJECT(request));
+    p->handler = g_signal_connect(request, "cancelled", G_CALLBACK(authentication_cancelled), view);
+    return TRUE;
+}
+
+static gboolean permission_request(WebKitWebView *web, WebKitPermissionRequest *request, MWView *view)
+{
+    (void) web;
+    unsigned wants = 0;
+    char *domain = NULL;
+    if (WEBKIT_IS_USER_MEDIA_PERMISSION_REQUEST(request)) {
+        WebKitUserMediaPermissionRequest *media = WEBKIT_USER_MEDIA_PERMISSION_REQUEST(request);
+        if (webkit_user_media_permission_is_for_display_device(media))
+            wants |= MW_PERMISSION_SCREEN;
+        if (webkit_user_media_permission_is_for_video_device(media))
+            wants |= MW_PERMISSION_CAMERA;
+        if (webkit_user_media_permission_is_for_audio_device(media))
+            wants |= MW_PERMISSION_MICROPHONE;
+    } else if (WEBKIT_IS_GEOLOCATION_PERMISSION_REQUEST(request))
+        wants = MW_PERMISSION_LOCATION;
+    else if (WEBKIT_IS_NOTIFICATION_PERMISSION_REQUEST(request))
+        wants = MW_PERMISSION_NOTIFICATIONS;
+    else if (WEBKIT_IS_POINTER_LOCK_PERMISSION_REQUEST(request))
+        wants = MW_PERMISSION_POINTER_LOCK;
+    else if (WEBKIT_IS_DEVICE_INFO_PERMISSION_REQUEST(request))
+        wants = MW_PERMISSION_DEVICES;
+    else if (WEBKIT_IS_MEDIA_KEY_SYSTEM_PERMISSION_REQUEST(request))
+        wants = MW_PERMISSION_MEDIA_KEYS;
+    else if (WEBKIT_IS_WEBSITE_DATA_ACCESS_PERMISSION_REQUEST(request)) {
+        wants = MW_PERMISSION_STORAGE;
+        domain = g_strdup(webkit_website_data_access_permission_request_get_requesting_domain(
+            WEBKIT_WEBSITE_DATA_ACCESS_PERMISSION_REQUEST(request)));
+    }
+    if (!wants)
+        wants = MW_PERMISSION_OTHER;
+    Pending *p = ask(view, MW_REQUEST_PERMISSION);
+    p->flags = wants;
+    p->uri = domain;
+    p->object = g_object_ref(G_OBJECT(request));
+    return TRUE;
+}
+
+static void notification_closed(WebKitNotification *notification, MWView *view)
+{
+    withdraw_object(G_OBJECT(notification), view);
+}
+
+static gboolean show_notification(WebKitWebView *web, WebKitNotification *notification, MWView *view)
+{
+    (void) web;
+    Pending *p = ask(view, MW_REQUEST_NOTIFY);
+    p->message = g_strdup(webkit_notification_get_title(notification));
+    p->text = g_strdup(webkit_notification_get_body(notification));
+    p->object = g_object_ref(G_OBJECT(notification));
+    p->handler = g_signal_connect(notification, "closed", G_CALLBACK(notification_closed), view);
+    return TRUE;
+}
+
+static MWMenuAction menu_action(WebKitContextMenuAction stock)
+{
+    switch (stock) {
+    case WEBKIT_CONTEXT_MENU_ACTION_OPEN_LINK: return MW_MENU_OPEN_LINK;
+    case WEBKIT_CONTEXT_MENU_ACTION_OPEN_LINK_IN_NEW_WINDOW: return MW_MENU_OPEN_LINK_IN_NEW_WINDOW;
+    case WEBKIT_CONTEXT_MENU_ACTION_OPEN_IMAGE_IN_NEW_WINDOW: return MW_MENU_OPEN_IMAGE_IN_NEW_WINDOW;
+    case WEBKIT_CONTEXT_MENU_ACTION_OPEN_VIDEO_IN_NEW_WINDOW:
+    case WEBKIT_CONTEXT_MENU_ACTION_OPEN_AUDIO_IN_NEW_WINDOW: return MW_MENU_OPEN_MEDIA_IN_NEW_WINDOW;
+    case WEBKIT_CONTEXT_MENU_ACTION_OPEN_FRAME_IN_NEW_WINDOW: return MW_MENU_OPEN_FRAME_IN_NEW_WINDOW;
+    case WEBKIT_CONTEXT_MENU_ACTION_GO_BACK: return MW_MENU_BACK;
+    case WEBKIT_CONTEXT_MENU_ACTION_GO_FORWARD: return MW_MENU_FORWARD;
+    case WEBKIT_CONTEXT_MENU_ACTION_STOP: return MW_MENU_STOP;
+    case WEBKIT_CONTEXT_MENU_ACTION_RELOAD: return MW_MENU_RELOAD;
+    case WEBKIT_CONTEXT_MENU_ACTION_INSPECT_ELEMENT: return MW_MENU_INSPECT;
+    default: return MW_MENU_OTHER;
+    }
+}
+
+// "_Copy Link" to "Copy Link": the underscores are GTK's mnemonics, and a doubled one a real one
+static char *without_mnemonics(const char *title)
+{
+    GString *out = g_string_new(NULL);
+    for (const char *c = title ? title : ""; *c; ++c) {
+        if (*c == '_') {
+            if (c[1] != '_')
+                continue;
+            ++c;
+        }
+        g_string_append_c(out, *c);
+    }
+    return g_string_free(out, FALSE);
+}
+
+/*
+    The page's context menu: WebKit's items are handed to the app, which shows its own menu with
+    what of them it likes. WebKit gives the items' actions the page once this returns, and empties
+    the menu: the actions are kept here, for mw_answer() to activate.
+*/
+static gboolean context_menu(WebKitWebView *web, WebKitContextMenu *menu, WebKitHitTestResult *hit, MWView *view)
+{
+    (void) web;
+    Pending *p = ask(view, MW_REQUEST_MENU);
+    p->x = view->press_x;
+    p->y = view->press_y;
+    if (hit) {
+        if (webkit_hit_test_result_context_is_link(hit))
+            p->flags |= MW_HIT_LINK;
+        if (webkit_hit_test_result_context_is_image(hit))
+            p->flags |= MW_HIT_IMAGE;
+        if (webkit_hit_test_result_context_is_media(hit))
+            p->flags |= MW_HIT_MEDIA;
+        if (webkit_hit_test_result_context_is_editable(hit))
+            p->flags |= MW_HIT_EDITABLE;
+        if (webkit_hit_test_result_context_is_selection(hit))
+            p->flags |= MW_HIT_SELECTION;
+        p->uri = g_strdup(webkit_hit_test_result_get_link_uri(hit));
+        p->message = g_strdup(webkit_hit_test_result_get_link_label(hit));
+        p->image_uri = g_strdup(webkit_hit_test_result_get_image_uri(hit));
+        p->media_uri = g_strdup(webkit_hit_test_result_get_media_uri(hit));
+    }
+    for (GList *l = webkit_context_menu_get_items(menu); l; l = l->next) {
+        WebKitContextMenuItem *item = l->data;
+        if (webkit_context_menu_item_is_separator(item)) {
+            add_item(p, "", MW_ITEM_SEPARATOR, MW_MENU_OTHER);
+            continue;
+        }
+        if (webkit_context_menu_item_get_submenu(item))
+            continue; // spelling's guesses, fonts: not in a menu of one level
+        GAction *action = webkit_context_menu_item_get_gaction(item);
+        unsigned flags = 0;
+        if (action && g_action_get_enabled(action))
+            flags |= MW_ITEM_ENABLED;
+        GVariant *state = action ? g_action_get_state(action) : NULL;
+        if (state) {
+            if (g_variant_is_of_type(state, G_VARIANT_TYPE_BOOLEAN) && g_variant_get_boolean(state))
+                flags |= MW_ITEM_SELECTED;
+            g_variant_unref(state);
+        }
+        char *label = without_mnemonics(webkit_context_menu_item_get_title(item));
+        add_item(p, label, flags, menu_action(webkit_context_menu_item_get_stock_action(item)));
+        g_free(label);
+        Item *added = &g_array_index(p->items, Item, p->items->len - 1);
+        added->gaction = action ? g_object_ref(action) : NULL;
+        GVariant *target = webkit_context_menu_item_get_gaction_target(item);
+        added->target = target ? g_variant_ref(target) : NULL;
+    }
+    // Trailing and doubled separators, as items left out leave them
+    while (p->items && p->items->len
+           && (g_array_index(p->items, Item, p->items->len - 1).flags & MW_ITEM_SEPARATOR))
+        g_array_remove_index(p->items, p->items->len - 1);
+    for (guint i = 1; p->items && i < p->items->len;) {
+        if ((g_array_index(p->items, Item, i).flags & MW_ITEM_SEPARATOR)
+            && (g_array_index(p->items, Item, i - 1).flags & MW_ITEM_SEPARATOR))
+            g_array_remove_index(p->items, i);
+        else
+            ++i;
+    }
+    if (p->items && p->items->len && (g_array_index(p->items, Item, 0).flags & MW_ITEM_SEPARATOR))
+        g_array_remove_index(p->items, 0);
+    return TRUE;
+}
+
+bool mw_take_request(MWView *view, MWRequest *request)
+{
+    for (GList *l = view->requests.head; l; l = l->next) {
+        Pending *p = l->data;
+        if (p->taken)
+            continue;
+        p->taken = true;
+        *request = (MWRequest) {
+            p->id, p->kind, p->flags,
+            p->message ? p->message : "", p->text ? p->text : "", p->uri ? p->uri : "",
+            p->image_uri ? p->image_uri : "", p->media_uri ? p->media_uri : "",
+            p->x, p->y, p->width, p->height,
+            p->items ? p->items->len : 0,
+            p->withdrawn
+        };
+        // Word that one's withdrawn needs no answer
+        if (p->kind == MW_REQUEST_WITHDRAWN) {
+            g_queue_delete_link(&view->requests, l);
+            free_pending(p);
+            request->message = request->text = request->uri = request->image_uri = request->media_uri = "";
+        }
+        return true;
+    }
+    return false;
+}
+
+MWItem mw_request_item(MWView *view, unsigned id, unsigned index)
+{
+    Pending *p = find_request(view, id);
+    if (!p || !p->items || index >= p->items->len)
+        return (MWItem) { "", 0, MW_MENU_OTHER };
+    Item *item = &g_array_index(p->items, Item, index);
+    return (MWItem) { item->label, item->flags, item->action };
+}
+
+void mw_answer(MWView *view, unsigned id, bool ok, unsigned index, const char *text, const char *text2)
+{
+    Pending *p = find_request(view, id);
+    if (!p)
+        return;
+    g_queue_remove(&view->requests, p);
+    if (p->handler) {
+        g_signal_handler_disconnect(p->object, p->handler);
+        p->handler = 0;
+    }
+    switch (p->kind) {
+    case MW_REQUEST_ALERT:
+    case MW_REQUEST_CONFIRM:
+    case MW_REQUEST_PROMPT:
+    case MW_REQUEST_LEAVE:
+        // A prompt turned down answers null: its text unset
+        if (p->kind == MW_REQUEST_PROMPT) {
+            if (ok)
+                webkit_script_dialog_prompt_set_text(p->dialog, text ? text : "");
+        } else if (p->kind != MW_REQUEST_ALERT)
+            webkit_script_dialog_confirm_set_confirmed(p->dialog, ok);
+        webkit_script_dialog_close(p->dialog);
+        break;
+    case MW_REQUEST_CHOICE: {
+        WebKitOptionMenu *menu = WEBKIT_OPTION_MENU(p->object);
+        if (ok && index < webkit_option_menu_get_n_items(menu))
+            webkit_option_menu_activate_item(menu, index);
+        webkit_option_menu_close(menu);
+        break;
+    }
+    case MW_REQUEST_FILES: {
+        WebKitFileChooserRequest *request = WEBKIT_FILE_CHOOSER_REQUEST(p->object);
+        char **paths = ok && text && *text ? g_strsplit(text, "\n", -1) : NULL;
+        if (paths && *paths) {
+            // Only the first, if the page takes one
+            if (!(p->flags & MW_REQUEST_MULTIPLE) && paths[1]) {
+                g_free(paths[1]);
+                paths[1] = NULL;
+            }
+            webkit_file_chooser_request_select_files(request, (const char *const *) paths);
+        } else
+            webkit_file_chooser_request_cancel(request);
+        g_strfreev(paths);
+        break;
+    }
+    case MW_REQUEST_LOGIN: {
+        WebKitAuthenticationRequest *request = WEBKIT_AUTHENTICATION_REQUEST(p->object);
+        if (ok) {
+            WebKitCredential *credential = webkit_credential_new(text ? text : "", text2 ? text2 : "",
+                                                                 WEBKIT_CREDENTIAL_PERSISTENCE_FOR_SESSION);
+            webkit_authentication_request_authenticate(request, credential);
+            webkit_credential_free(credential);
+        } else
+            webkit_authentication_request_cancel(request);
+        break;
+    }
+    case MW_REQUEST_PERMISSION:
+        if (ok)
+            webkit_permission_request_allow(WEBKIT_PERMISSION_REQUEST(p->object));
+        else
+            webkit_permission_request_deny(WEBKIT_PERMISSION_REQUEST(p->object));
+        break;
+    case MW_REQUEST_MENU:
+        if (ok && p->items && index < p->items->len) {
+            Item *item = &g_array_index(p->items, Item, index);
+            if (item->gaction && g_action_get_enabled(item->gaction))
+                g_action_activate(item->gaction, item->target);
+        }
+        g_signal_emit_by_name(view->web, "context-menu-dismissed");
+        break;
+    case MW_REQUEST_NOTIFY:
+        if (ok)
+            webkit_notification_clicked(WEBKIT_NOTIFICATION(p->object));
+        else
+            webkit_notification_close(WEBKIT_NOTIFICATION(p->object));
+        break;
+    case MW_REQUEST_WITHDRAWN:
+        break;
+    }
+    free_pending(p);
+    poke();
+}
+
+// The view's going: what it asked and wasn't answered is turned down
+static void turn_down_requests(MWView *view)
+{
+    Pending *p;
+    while ((p = g_queue_peek_head(&view->requests)))
+        mw_answer(view, p->id, false, 0, NULL, NULL);
+}
+
+/* ---- Views the page opens, and its other wishes ---------------------------------------------- */
+
+static void connect_view(MWView *view);
+
+static void apply_settings(WebKitWebView *web)
+{
+    WebKitSettings *settings = webkit_web_view_get_settings(web);
+    webkit_settings_set_enable_media_stream(settings, TRUE);
+    webkit_settings_set_enable_webrtc(settings, TRUE);
+    webkit_settings_set_enable_encrypted_media(settings, TRUE);
+    webkit_settings_set_enable_media_capabilities(settings, TRUE);
+    webkit_settings_set_javascript_can_access_clipboard(settings, TRUE);
+    if (app_name)
+        webkit_settings_set_user_agent_with_application_details(settings, app_name, app_version);
+}
+
+static MWView *new_view(void)
+{
     MWView *view = g_new0(MWView, 1);
     view->scale = 1;
     view->retired = g_array_new(FALSE, FALSE, sizeof(Retired));
     view->find_matches = -1;
     g_queue_init(&view->new_windows);
-    WebKitNetworkSession *session = session_for(ephemeral);
-    view->web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display, "network-session", session, NULL);
-    g_object_unref(session);
+    g_queue_init(&view->requests);
+    g_queue_init(&view->opened);
+    return view;
+}
+
+// The view's own WPEView is Mayfair's, or it can't be shown here
+static bool adopt_web_view(MWView *view)
+{
     view->wpe = webkit_web_view_get_wpe_view(view->web);
     if (!MAYFAIR_IS_VIEW(view->wpe)) {
         g_object_unref(view->web);
         g_array_free(view->retired, TRUE);
         g_free(view);
-        return NULL;
+        return false;
     }
     MAYFAIR_VIEW(view->wpe)->owner = view;
+    apply_settings(view->web);
+    connect_view(view);
+    ++views;
+    poke();
+    return true;
+}
+
+/*
+    The page opened a window -- a target="_blank" link, window.open() -- which is a view of its own,
+    linked to this one, waiting for the app to take it (mw_take_opened).
+*/
+static WebKitWebView *create(WebKitWebView *web, WebKitNavigationAction *action, MWView *view)
+{
+    MWView *opened = new_view();
+    // Its display and session are the page's
+    opened->web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "related-view", web, NULL);
+    WebKitWebView *made = opened->web;
+    if (!adopt_web_view(opened))
+        return NULL;
+    Opened *o = g_new(Opened, 1);
+    o->view = opened;
+    WebKitURIRequest *request = action ? webkit_navigation_action_get_request(action) : NULL;
+    o->uri = request ? g_strdup(webkit_uri_request_get_uri(request)) : NULL;
+    g_queue_push_tail(&view->opened, o);
+    // WebKit loads in it once this returns, and leaves the reference to it with the app's view
+    return made;
+}
+
+MWView *mw_take_opened(MWView *view, char **uri)
+{
+    Opened *o = g_queue_pop_head(&view->opened);
+    if (!o) {
+        if (uri)
+            *uri = NULL;
+        return NULL;
+    }
+    MWView *opened = o->view;
+    if (uri)
+        *uri = o->uri;
+    else
+        g_free(o->uri);
+    g_free(o);
+    return opened;
+}
+
+static void close_requested(WebKitWebView *web, MWView *view)
+{
+    (void) web;
+    view->close_requested = true;
+    poke();
+}
+
+static gboolean tls_failed(WebKitWebView *web, const char *uri, GTlsCertificate *certificate,
+                           GTlsCertificateFlags errors, MWView *view)
+{
+    (void) web;
+    g_set_object(&view->bad_certificate, certificate);
+    g_free(view->bad_uri);
+    view->bad_uri = g_strdup(uri);
+    view->certificate_errors = errors ? errors : G_TLS_CERTIFICATE_GENERIC_ERROR;
+    // load-failed says the rest
+    return FALSE;
+}
+
+void mw_allow_certificate(MWView *view)
+{
+    if (!view->bad_certificate || !view->bad_uri)
+        return;
+    GUri *uri = g_uri_parse(view->bad_uri, G_URI_FLAGS_NONE, NULL);
+    const char *host = uri ? g_uri_get_host(uri) : NULL;
+    if (host) {
+        webkit_network_session_allow_tls_certificate_for_host(webkit_web_view_get_network_session(view->web),
+                                                              view->bad_certificate, host);
+        webkit_web_view_load_uri(view->web, view->bad_uri);
+    }
+    if (uri)
+        g_uri_unref(uri);
+    poke();
+}
+
+void mw_fullscreen(MWView *view, bool on)
+{
+    view->fullscreen_shown = on;
+    if (!on)
+        view->fullscreen = false;
+    WPEToplevel *toplevel = view->wpe ? wpe_view_get_toplevel(view->wpe) : NULL;
+    if (toplevel) {
+        WPEToplevelState state = wpe_toplevel_get_state(toplevel);
+        WPEToplevelState wanted = on ? (state | WPE_TOPLEVEL_STATE_FULLSCREEN) : (state & ~WPE_TOPLEVEL_STATE_FULLSCREEN);
+        if (wanted != state)
+            wpe_toplevel_state_changed(toplevel, wanted);
+    }
+    poke();
+}
+
+static void connect_view(MWView *view)
+{
     g_signal_connect(view->web, "load-changed", G_CALLBACK(started), view);
     g_signal_connect(view->web, "load-failed", G_CALLBACK(failed), view);
+    g_signal_connect(view->web, "load-failed-with-tls-errors", G_CALLBACK(tls_failed), view);
     g_signal_connect(view->web, "web-process-terminated", G_CALLBACK(terminated), view);
     g_signal_connect(view->web, "decide-policy", G_CALLBACK(decide_policy), view);
+    g_signal_connect(view->web, "create", G_CALLBACK(create), view);
+    g_signal_connect(view->web, "close", G_CALLBACK(close_requested), view);
+    g_signal_connect(view->web, "script-dialog", G_CALLBACK(script_dialog), view);
+    g_signal_connect(view->web, "show-option-menu", G_CALLBACK(show_option_menu), view);
+    g_signal_connect(view->web, "run-file-chooser", G_CALLBACK(run_file_chooser), view);
+    g_signal_connect(view->web, "authenticate", G_CALLBACK(authenticate), view);
+    g_signal_connect(view->web, "permission-request", G_CALLBACK(permission_request), view);
+    g_signal_connect(view->web, "show-notification", G_CALLBACK(show_notification), view);
+    g_signal_connect(view->web, "context-menu", G_CALLBACK(context_menu), view);
 #ifdef MW_PAGE_ICONS
     g_signal_connect(view->web, "notify::page-icons", G_CALLBACK(page_icons_changed), view);
 #endif
     WebKitFindController *find = webkit_web_view_get_find_controller(view->web);
     g_signal_connect(find, "found-text", G_CALLBACK(found_text), view);
     g_signal_connect(find, "failed-to-find-text", G_CALLBACK(found_no_text), view);
-    ++views;
-    poke();
-    return view;
+}
+
+MWView *mw_create(bool ephemeral)
+{
+    if (!display)
+        return NULL;
+    MWView *view = new_view();
+    WebKitNetworkSession *session = session_for(ephemeral);
+    view->web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display, "network-session", session, NULL);
+    g_object_unref(session);
+    return adopt_web_view(view) ? view : NULL;
+}
+
+static void free_opened(void *data)
+{
+    Opened *o = data;
+    mw_destroy(o->view);
+    g_free(o->uri);
+    g_free(o);
 }
 
 static void free_new_window(void *data)
@@ -1213,6 +2018,8 @@ static void free_new_window(void *data)
 
 void mw_destroy(MWView *view)
 {
+    turn_down_requests(view);
+    g_queue_clear_full(&view->opened, free_opened);
     MAYFAIR_VIEW(view->wpe)->owner = NULL;
     g_signal_handlers_disconnect_by_data(view->web, view);
     // Nothing's handed back: the buffers go with the page
@@ -1234,6 +2041,8 @@ void mw_destroy(MWView *view)
     }
     g_clear_object(&view->snapshot);
 #endif
+    g_clear_object(&view->bad_certificate);
+    g_free(view->bad_uri);
     g_free(view->error);
     g_free(view->cursor);
     g_free(view);
@@ -1273,7 +2082,8 @@ void mw_activity(MWView *view, bool visible, bool focused)
     else if (!visible && wpe_view_get_mapped(view->wpe))
         wpe_view_unmap(view->wpe);
     if (toplevel) {
-        WPEToplevelState state = visible ? WPE_TOPLEVEL_STATE_ACTIVE : WPE_TOPLEVEL_STATE_NONE;
+        WPEToplevelState state = (visible ? WPE_TOPLEVEL_STATE_ACTIVE : WPE_TOPLEVEL_STATE_NONE)
+                                 | (wpe_toplevel_get_state(toplevel) & WPE_TOPLEVEL_STATE_FULLSCREEN);
         if (wpe_toplevel_get_state(toplevel) != state)
             wpe_toplevel_state_changed(toplevel, state);
     }
@@ -1300,7 +2110,10 @@ MWState mw_state(MWView *view)
         webkit_web_view_can_go_forward(web),
         view->find_matches,
         view->icon_serial,
-        view->snapshot_serial
+        view->snapshot_serial,
+        view->close_requested,
+        view->fullscreen,
+        view->certificate_errors
     };
 }
 
@@ -1491,6 +2304,8 @@ void mw_mouse(MWView *view, enum MWMouseEvent type, enum MWButton button, float 
         WPEEvent *event = wpe_event_pointer_button_new(WPE_EVENT_POINTER_DOWN, view->wpe, WPE_INPUT_SOURCE_MOUSE,
                                                        time, modifiers(view, mods), number, x, y, presses);
         view->buttons |= mask;
+        view->press_x = (int) x;
+        view->press_y = (int) y;
         send(view, event);
     } else {
         if (!(view->buttons & mask))

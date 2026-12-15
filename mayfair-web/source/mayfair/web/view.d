@@ -9,6 +9,7 @@ import std.string : fromStringz, toStringz;
 
 import sdl : SDL_Window, SDL_GetDisplayForWindow, SDL_GetCurrentDisplayMode;
 import mayfair.accessibility;
+import mayfair.clipboard : Clipboard, ClipboardContent, DataFormat;
 import mayfair.animation.animation;
 import mayfair.images.image : Image;
 import mayfair.layout;
@@ -29,8 +30,12 @@ import webgpu_c;
     Each view has a session of its own, in memory, unless WebView.storage() has said where to keep
     cookies, logins and caches, which every view created after it shares. Downloads are turned down
     unless WebDownloads.folder() has said where to save them. Links the page asks to open in a new
-    window -- target="_blank", window.open(), a middle or Ctrl click -- go to onNewWindow, for the
-    app to open as it sees fit; with none, they're not opened.
+    window -- target="_blank", window.open() -- open as views of their own, still linked to the
+    page that opened them, for onOpenView to show; a middle or Ctrl click goes to onNewWindow. What
+    else a page asks of the app -- an alert(), a <select>'s list, a file to upload, a login, a
+    camera, its context menu -- comes to onRequest, as a PageRequest to answer.
+
+    What a page copies goes on the desktop's clipboard, and what's on that a page can paste.
 
     On the WebGPU renderer, with Mayfair's wgpu-native built from source (MAYFAIR_RUST_FROM_SOURCE=1)
     on a Vulkan driver that imports DMA-BUFs, the page is drawn straight from the GPU buffer WebKit
@@ -90,6 +95,16 @@ public:
         shown in a window, at the size the last one was. It's only let go by close().
     */
     mixin(declareProperty!(bool, "runsHidden", "false"));
+    /// Whether the page wants the whole screen -- a video, a game -- for the app to give it, and
+    /// say so with showFullscreen(). It's false again once the page's done with it.
+    mixin(declareReadOnlyProperty!(bool, "fullscreen", "false"));
+    /*
+        Why the certificate of the page that couldn't be loaded wasn't trusted, as GLib's
+        GTlsCertificateFlags -- 1 an unknown authority, 2 the wrong site, 4 not yet valid, 8
+        expired, 16 revoked, 32 insecure, 64 some other reason -- or 0 if that isn't why. It's set
+        before loadError is, and cleared with it. allowCertificate() lets the site in regardless.
+    */
+    mixin(declareReadOnlyProperty!(uint, "certificateErrors", "0"));
     /// The page's zoom, text and pictures alike: 1 is 100%.
     mixin(declareProperty!(double, "zoom", "1", q{ if (_browser) mw_zoom(_browser, _zoom); }));
 
@@ -104,6 +119,12 @@ public:
         mw_set_storage(dataDir.length ? toStringz(dataDir) : null, cacheDir.length ? toStringz(cacheDir) : null);
     }
 
+    /// The app's name and version, sent after WebKit's own in the user agent of views from now on.
+    static void application(string name, string version_)
+    {
+        mw_set_application(toStringz(name), version_.length ? toStringz(version_) : null);
+    }
+
     /// Whether this view has a session of its own, in memory, rather than the one in storage().
     /// Only before it starts: it can't change sessions after.
     final void setEphemeral(bool on)
@@ -115,15 +136,66 @@ public:
     final bool ephemeral() const nothrow @nogc { return _ephemeral; }
 
     /*
-        Called with a link the page asked to open in a new window -- target="_blank", window.open()
-        -- or that was clicked with the middle button or Ctrl, which asks for it behind
-        (`background`). The app opens it as it sees fit: in a new tab, say. Without a handler, it
-        isn't opened.
+        Called with a link that was clicked with the middle button or Ctrl, which asks for it in a
+        new window behind this one (`background`), and, if there's no onOpenView, with the links the
+        page asked to open in a new window, target="_blank" or window.open(). The app opens it as it
+        sees fit: in a new tab, say. Without a handler, it isn't opened.
     */
     final This onNewWindow(this This)(void delegate(string url, bool background) handler)
     {
         _onNewWindow = handler;
         return cast(This) this;
+    }
+
+    /*
+        Called with a view the page opened -- a target="_blank" link, window.open() -- already
+        loading `url`, and linked to this page as its window.opener: the app shows it, in a new tab
+        say, or close()s it. It starts at the size of the last view shown, and runs hidden if this
+        one does. Without a handler, the link goes to onNewWindow instead, with no opener.
+    */
+    final This onOpenView(this This)(void delegate(WebView view, string url) handler)
+    {
+        _onOpenView = handler;
+        return cast(This) this;
+    }
+
+    /// Called once the page has asked to close its window, window.close(): the app close()s it, or not.
+    final This onCloseRequested(this This)(void delegate() handler)
+    {
+        _onCloseRequested = handler;
+        return cast(This) this;
+    }
+
+    /*
+        Called with what the page asks of the app, on the UI thread, for it to answer -- now or
+        once the user has -- with the request's answer() or one of its shorthands. Without a
+        handler, each is turned down: no to a confirm(), a <select> left as it was, no file, no
+        login, no camera, no menu.
+    */
+    final This onRequest(this This)(void delegate(PageRequest request) handler)
+    {
+        _onRequest = handler;
+        return cast(This) this;
+    }
+
+    /*
+        The app has given the page the whole screen it asked for (fullscreen), or has taken it
+        back: false while the page has it is how the user leaves -- Escape, say.
+    */
+    final void showFullscreen(bool on)
+    {
+        if (_browser)
+            mw_fullscreen(_browser, on);
+        if (!on)
+            _setFullscreen(false);
+    }
+
+    /// Trusts the certificate the last page couldn't be loaded with (certificateErrors), for its
+    /// site, for the session, and loads it again.
+    final void allowCertificate()
+    {
+        if (_browser)
+            mw_allow_certificate(_browser);
     }
 
     /*
@@ -189,8 +261,12 @@ public:
                 webLoop.unwatch(this);
             auto browser = _browser;
             _browser = null;
-            mw_destroy(browser);
+            mw_destroy(browser); // turns down what's unanswered
         }
+        auto open = _requests.values;
+        _requests = null;
+        foreach (request; open)
+            request.withdraw();
         _held = null;
         _awaiting = false;
         clearFrame();
@@ -351,6 +427,9 @@ protected:
             return;
         if (event.control && event.code == KeyCode.tab)
             return; // Mayfair traverses out of the browser with Ctrl+Tab.
+        // Ctrl+V, Shift+Insert: what the page pastes is what's on the desktop's clipboard now
+        if (event.type == KeyEventType.pressed)
+            syncClipboard();
         if (mw_key(_browser, cast(uint) event.code, event.type == KeyEventType.pressed, modifiers(event)))
             event.consume();
     }
@@ -443,6 +522,11 @@ private:
     string _content, _baseUrl;
     bool _closed, _active, _overPage, _watching, _touchpadScrolling, _ephemeral;
     void delegate(string url, bool background) _onNewWindow;
+    void delegate(WebView view, string url) _onOpenView;
+    void delegate() _onCloseRequested;
+    void delegate(PageRequest request) _onRequest;
+    PageRequest[uint] _requests; // taken and not yet answered, by id
+    bool _closeAsked;
     string _findText;
     float _lastScrollX = 0, _lastScrollY = 0;
     MWView* _browser;
@@ -524,6 +608,24 @@ private:
             mw_zoom(_browser, _zoom);
         _iconSerial = _snapshotSerial = 0; // a new view's counts start again
         return true;
+    }
+
+    /// A view the page `opener` opened, WebKit's already: watched from now on, out of a window or in.
+    this(MWView* opened, WebView opener)
+    {
+        this();
+        _browser = opened;
+        _ephemeral = opener._ephemeral;
+        _runsHidden = opener._runsHidden;
+        if (webLoop.lastWidth)
+        {
+            mw_viewport(_browser, webLoop.lastWidth, webLoop.lastHeight, webLoop.lastScale);
+            _sentWidth = webLoop.lastWidth;
+            _sentHeight = webLoop.lastHeight;
+            _sentScale = webLoop.lastScale;
+        }
+        webLoop.watch(this);
+        _watching = true;
     }
 
     void navigate()
@@ -886,7 +988,8 @@ private:
             || _progress != state.progress || _canGoBack != state.can_go_back
             || _canGoForward != state.can_go_forward || _cursorName != fromStringz(state.cursor)
             || _findMatches != state.find_matches || _iconSerial != state.icon_serial
-            || _snapshotSerial != state.snapshot_serial)
+            || _snapshotSerial != state.snapshot_serial || _fullscreen != state.fullscreen
+            || _certificateErrors != state.certificate_errors)
         {
             // Out of the window, nothing would update it: what's changed is said now
             if (_holder)
@@ -906,6 +1009,78 @@ private:
             if (auto handler = _onNewWindow)
                 Platform.runLater({ if (!_closed) handler(url, behind); });
         }
+        takeOpenedViews();
+        takeRequests();
+        if (state.close_requested && !_closeAsked)
+        {
+            _closeAsked = true;
+            if (auto handler = _onCloseRequested)
+                Platform.runLater({ if (!_closed) handler(); });
+        }
+    }
+
+    /// The views the page opened: the app's, after this pump.
+    void takeOpenedViews()
+    {
+        char* uri;
+        while (auto opened = mw_take_opened(_browser, &uri))
+        {
+            const url = uri ? fromStringz(uri).idup : null;
+            if (uri)
+                mw_free(uri);
+            auto view = new WebView(opened, this);
+            if (auto handler = _onOpenView)
+                Platform.runLater({ if (_closed) view.close(); else handler(view, url); });
+            else
+            {
+                view.close();
+                if (auto handler = _onNewWindow)
+                    if (url.length)
+                        Platform.runLater({ if (!_closed) handler(url, false); });
+            }
+        }
+    }
+
+    /// What the page asks: the app's, after this pump, or turned down if there's no one to ask.
+    void takeRequests()
+    {
+        MWRequest taken;
+        while (_browser && mw_take_request(_browser, &taken))
+        {
+            if (taken.kind == MW_REQUEST_WITHDRAWN)
+            {
+                if (auto request = taken.withdrawn in _requests)
+                {
+                    auto gone = *request;
+                    _requests.remove(taken.withdrawn);
+                    gone.withdraw();
+                }
+                continue;
+            }
+            auto request = new PageRequest(this, taken);
+            _requests[taken.id] = request;
+            if (auto handler = _onRequest)
+                Platform.runLater({ if (!_closed && request.waiting) handler(request); });
+            else
+                request.decline();
+        }
+    }
+
+    /// The request's answered: WebKit's told.
+    void answer(PageRequest request, bool ok, uint index, string text, string text2)
+    {
+        if (!(request.id in _requests))
+            return;
+        _requests.remove(request.id);
+        if (!_browser)
+            return;
+        if (request.kind == PageRequest.Kind.menu && ok)
+            syncClipboard(); // its Paste pastes what's there now
+        mw_answer(_browser, request.id, ok, index, text.length ? toStringz(text) : null,
+                  text2.length ? toStringz(text2) : null);
+        // Its answer may well change what's shown: a <select>'s choice, a page left
+        if (webLoop)
+            webLoop.notifier.signal();
     }
 
     void refreshState()
@@ -927,7 +1102,9 @@ private:
         const nextError = _loadError == currentError ? _loadError : currentError.idup;
         _setLocation(nextLocation);
         if (!_closed) _setTitle(nextTitle);
+        if (!_closed) _setCertificateErrors(state.certificate_errors);
         if (!_closed) _setLoadError(nextError);
+        if (!_closed) _setFullscreen(state.fullscreen);
         if (!_closed) _setProgress(state.progress);
         if (!_closed) _setCanGoBack(state.can_go_back);
         if (!_closed) _setCanGoForward(state.can_go_forward);
@@ -1039,6 +1216,63 @@ private uint modifiers(E)(ref E event) nothrow @nogc
 
 private WebLoop webLoop;
 
+// What pages copied, as web.c last said (mw_clipboard_serial), and the desktop's clipboard, as
+// Mayfair's did (Clipboard.changes): uint.max, so what's there to start with is told
+private uint pageClipboard, desktopClipboard = uint.max;
+
+/*
+    What a page copied goes on the desktop's clipboard, in every format it's in; something else put
+    on that -- by another app, or this one -- is what pages paste from then on, read when they do.
+*/
+private void syncClipboard()
+{
+    if (!webLoop)
+        return;
+    const copied = mw_clipboard_serial();
+    if (copied != pageClipboard)
+    {
+        pageClipboard = copied;
+        auto content = new ClipboardContent;
+        bool any;
+        for (auto formats = mw_clipboard_formats(); formats && *formats; ++formats)
+        {
+            const(void)* data;
+            size_t size;
+            if (mw_clipboard_get(*formats, &data, &size))
+            {
+                content.put(DataFormat(fromStringz(*formats).idup), (cast(const(ubyte)*) data)[0 .. size].dup);
+                any = true;
+            }
+        }
+        if (any)
+            Clipboard.content(content);
+    }
+    const changes = Clipboard.changes;
+    if (changes != desktopClipboard)
+    {
+        desktopClipboard = changes;
+        const(char)*[] formats;
+        foreach (format; Clipboard.formats())
+            formats ~= toStringz(format.mediaType);
+        formats ~= null;
+        mw_clipboard_external(formats.ptr);
+    }
+}
+
+private alias ClipboardReader = extern (C) void function(const(char)*, void*, void*) nothrow @nogc;
+
+/// web.c asking for what's on the desktop's clipboard as `format`, for a page pasting it.
+private extern (C) void mayfairWebReadClipboard(const(char)* format, void* sink, void*) nothrow
+{
+    try
+    {
+        const data = Clipboard.get(DataFormat(fromStringz(format).idup));
+        if (data.length)
+            mw_clipboard_put(sink, data.ptr, data.length);
+    }
+    catch (Exception) {}
+}
+
 /// The GPU work submitted before each generation, done: written by wgpu-native's callback.
 private shared ulong finishedGeneration;
 
@@ -1086,6 +1320,9 @@ private final class WebLoop : Animation
         // web.c holds the Notifier by a pointer the collector can't see: rooted for the program's life
         GC.addRoot(cast(void*) notifier);
         mw_set_wake(&mayfairWebWake, cast(void*) notifier);
+        // It allocates, which ImportC's type for it says it doesn't: it's only called from mw_pump(),
+        // on the UI thread, where the collector may run
+        mw_set_clipboard_reader(cast(ClipboardReader) &mayfairWebReadClipboard, null);
         notifier.signal();
     }
 
@@ -1133,6 +1370,7 @@ private final class WebLoop : Animation
     {
         mw_pump();
         WebDownloads.check();
+        syncClipboard();
         // By index: an update a check asks for can't run now, but a listener can close a view
         for (size_t i = 0; i < mountedViews.length; i++)
             mountedViews[i].checkForChanges();
@@ -1171,6 +1409,173 @@ private final class WebLoop : Animation
         if (!holding)
             stop();
     }
+}
+
+/*
+    Something a page asks of the app, as WebView.onRequest gives it: a dialog, a choice, files,
+    a login, a permission, its context menu, a notification. Answered once, with answer() or the
+    shorthand for its kind; a page that stops waiting -- a <select> it closed, a notification it
+    took back, a view closed -- withdraws it, and onWithdrawn says so, for the app to take down
+    what it shows for it.
+*/
+final class PageRequest
+{
+    enum Kind
+    {
+        alert,        /// alert(): message. Answered with accept() once it's been seen
+        confirm,      /// confirm(): message. accept() or decline()
+        prompt,       /// prompt(): message, and text the answer it suggests. answer(true, 0, text) or decline()
+        leave,        /// leaving a page that asked to be asked first. accept() to leave
+        choice,       /// a <select>'s list: items, to show at x, y, width, height. choose(index) or decline()
+        files,        /// <input type="file">: items are the media types it takes; multiple. chooseFiles(paths)
+        login,        /// a site's user name and password: url is its host, message its realm, text a
+                      /// user name to suggest; retry and proxy. logIn(user, password) or decline()
+        permission,   /// permissions, Permission's, are what it wants; url the site wanting it, for
+                      /// storage. accept() or decline()
+        menu,         /// the context menu, at x, y: the items WebKit offers, and hit, Hit's, says what's
+                      /// there -- url a link and message its text, imageUrl, mediaUrl. choose(index) or decline()
+        notification, /// a notification: message its title, text its body. accept() once it's clicked,
+                      /// decline() once it's dismissed
+    }
+
+    enum Permission : uint
+    {
+        camera = MW_PERMISSION_CAMERA,
+        microphone = MW_PERMISSION_MICROPHONE,
+        screen = MW_PERMISSION_SCREEN,               /// sharing the screen
+        location = MW_PERMISSION_LOCATION,
+        notifications = MW_PERMISSION_NOTIFICATIONS,
+        pointerLock = MW_PERMISSION_POINTER_LOCK,
+        devices = MW_PERMISSION_DEVICES,             /// the names of cameras and microphones
+        clipboard = MW_PERMISSION_CLIPBOARD,         /// reading what's copied, from a script
+        storage = MW_PERMISSION_STORAGE,             /// its cookies, inside another site's page
+        mediaKeys = MW_PERMISSION_MEDIA_KEYS,        /// DRM
+        other = MW_PERMISSION_OTHER,
+    }
+
+    enum Hit : uint
+    {
+        link = MW_HIT_LINK,
+        image = MW_HIT_IMAGE,
+        media = MW_HIT_MEDIA,
+        editable = MW_HIT_EDITABLE,
+        selection = MW_HIT_SELECTION,
+    }
+
+    /// What a context menu item WebKit offers does, where an app might do it its own way.
+    enum MenuAction
+    {
+        other = MW_MENU_OTHER,
+        openLink = MW_MENU_OPEN_LINK,
+        openLinkInNewWindow = MW_MENU_OPEN_LINK_IN_NEW_WINDOW,
+        openImageInNewWindow = MW_MENU_OPEN_IMAGE_IN_NEW_WINDOW,
+        openMediaInNewWindow = MW_MENU_OPEN_MEDIA_IN_NEW_WINDOW,
+        openFrameInNewWindow = MW_MENU_OPEN_FRAME_IN_NEW_WINDOW,
+        back = MW_MENU_BACK,
+        forward = MW_MENU_FORWARD,
+        stop = MW_MENU_STOP,
+        reload = MW_MENU_RELOAD,
+        inspect = MW_MENU_INSPECT,
+    }
+
+    struct Item
+    {
+        string label;
+        bool enabled;
+        bool selected;   /// the <select>'s choice; a menu item that's on
+        bool groupLabel; /// an <optgroup>'s
+        bool groupChild; /// in an <optgroup>
+        bool separator;
+        MenuAction action;
+    }
+
+    WebView view;  /// whose page asked
+    Kind kind;
+    string message, text, url, imageUrl, mediaUrl;
+    Item[] items;
+    uint permissions; /// Permission's
+    uint hit;         /// Hit's
+    bool multiple, retry, proxy;
+    /// Where in the view it's about, in its points: a <select>'s box, the context menu's point.
+    float x = 0, y = 0, width = 0, height = 0;
+
+    /// Not yet answered, and not withdrawn.
+    bool waiting() const nothrow @nogc { return !_answered && !_withdrawn; }
+    bool withdrawn() const nothrow @nogc { return _withdrawn; }
+
+    /// Called if the page stops waiting for an answer.
+    PageRequest onWithdrawn(void delegate() handler)
+    {
+        _onWithdrawn = handler;
+        return this;
+    }
+
+    /// The answer, as its kind says what ok, index, text and text2 are.
+    void answer(bool ok, size_t index = 0, string text = null, string text2 = null)
+    {
+        if (!waiting)
+            return;
+        _answered = true;
+        view.answer(this, ok, cast(uint) min(index, uint.max), text, text2);
+    }
+
+    void accept() { answer(true); }   /// ditto
+    void decline() { answer(false); } /// ditto
+    void choose(size_t index) { answer(true, index); } /// ditto
+    void logIn(string user, string password) { answer(true, 0, user, password); } /// ditto
+    /// ditto: none is no
+    void chooseFiles(const(string)[] paths)
+    {
+        import std.array : join;
+        answer(paths.length > 0, 0, paths.join("\n"));
+    }
+
+package:
+    uint id;
+
+    this(WebView view, ref const MWRequest r)
+    {
+        this.view = view;
+        id = r.id;
+        kind = cast(Kind) r.kind;
+        message = fromStringz(r.message).idup;
+        text = fromStringz(r.text).idup;
+        url = fromStringz(r.uri).idup;
+        imageUrl = fromStringz(r.image_uri).idup;
+        mediaUrl = fromStringz(r.media_uri).idup;
+        if (kind == Kind.permission)
+            permissions = r.flags;
+        if (kind == Kind.menu)
+            hit = r.flags;
+        multiple = (r.flags & MW_REQUEST_MULTIPLE) && kind == Kind.files;
+        retry = (r.flags & MW_REQUEST_RETRY) && kind == Kind.login;
+        proxy = (r.flags & MW_REQUEST_PROXY) && kind == Kind.login;
+        x = r.x + view._left;
+        y = r.y + view._top;
+        width = r.width;
+        height = r.height;
+        foreach (i; 0 .. r.n_items)
+        {
+            const item = mw_request_item(view._browser, r.id, i);
+            items ~= Item(fromStringz(item.label).idup, (item.flags & MW_ITEM_ENABLED) != 0,
+                          (item.flags & MW_ITEM_SELECTED) != 0, (item.flags & MW_ITEM_GROUP_LABEL) != 0,
+                          (item.flags & MW_ITEM_GROUP_CHILD) != 0, (item.flags & MW_ITEM_SEPARATOR) != 0,
+                          cast(MenuAction) item.action);
+        }
+    }
+
+    void withdraw()
+    {
+        if (!waiting)
+            return;
+        _withdrawn = true;
+        if (auto handler = _onWithdrawn)
+            handler();
+    }
+
+private:
+    bool _answered, _withdrawn;
+    void delegate() _onWithdrawn;
 }
 
 /// Where a download's got to.

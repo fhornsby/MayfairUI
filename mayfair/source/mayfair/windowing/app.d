@@ -21,6 +21,7 @@ import mayfair.trace;
 import mayfair.accessibility;
 import mayfair.windowing.platform;
 import mayfair.filechooser : FileChooser;
+import mayfair.clipboard : Clipboard;
 import mayfair.windowing.backend;
 import mayfair.windowing.window;
 
@@ -213,6 +214,9 @@ void handleEvent(ref const SDL_Event event) nothrow @nogc {
             break;
         case SDL_EventType.SDL_EVENT_QUIT:
             running = false;
+            break;
+        case SDL_EventType.SDL_EVENT_CLIPBOARD_UPDATE:
+            Clipboard.noteChanged(event.clipboard.owner);
             break;
         case SDL_EventType.SDL_EVENT_KEY_DOWN:
         case SDL_EventType.SDL_EVENT_KEY_UP:
